@@ -126,6 +126,40 @@
     message.setAttribute("role", isError ? "alert" : "status");
   }
 
+  /* Success notice: a banner at the top of the screen with a link to the changed page. */
+  const toast = document.createElement("div");
+  toast.id = "admin-toast";
+  toast.className = "admin-toast";
+  toast.setAttribute("role", "status");
+  toast.setAttribute("aria-live", "polite");
+  toast.hidden = true;
+  document.body.append(toast);
+  let toastTimer = null;
+
+  function showToast(text, href) {
+    toast.replaceChildren(makeElement("strong", "", "반영 완료"), makeElement("span", "", text));
+    if (href) {
+      const link = makeElement("a", "", "홈페이지에서 확인 ↗");
+      link.href = href;
+      link.target = "_blank";
+      link.rel = "noopener";
+      toast.append(link);
+    }
+    const close = makeElement("button", "admin-toast-close", "닫기");
+    close.type = "button";
+    close.addEventListener("click", () => { toast.hidden = true; });
+    toast.append(close);
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 6000);
+  }
+
+  function itemPageURL(tab, item) {
+    if (tab === "board") return item ? `/board?id=${encodeURIComponent(item.id)}` : "/board";
+    if (tab === "activities") return item ? `/activities#activity-${encodeURIComponent(item.id)}` : "/activities";
+    return "/projects";
+  }
+
   function errorText(error) {
     return error?.message || "알 수 없는 오류가 발생했습니다.";
   }
@@ -584,6 +618,7 @@
       sessionExpired = false;
       editItem(item);
       setMessage("저장했습니다.");
+      showToast(`'${item.title}' 글이 저장되어 홈페이지에 반영되었습니다.`, itemPageURL(currentTab, item));
     } catch (error) {
       if (error.status === 409 && await refreshSelected()) {
         setMessage("다른 곳에서 먼저 수정된 글입니다. 입력 내용은 그대로 있습니다. 지금 다시 저장하면 그 수정을 덮어씁니다.", true);
@@ -634,6 +669,7 @@
       items = sortItems(nextItems);
       resetEditor();
       setMessage("삭제했습니다.");
+      showToast("글이 삭제되어 홈페이지에서도 사라졌습니다.", itemPageURL(currentTab, null));
     } catch (error) {
       if (error.status === 409 && await refreshSelected()) {
         setMessage("다른 곳에서 먼저 수정된 글입니다. 최신 상태를 확인한 뒤 다시 삭제해주세요.", true);
@@ -988,6 +1024,7 @@
       body.photo = applyPhoto ? { id: applyPhoto.id } : null;
       loadApply(await VodaAPI.saveApplyPage(body));
       setApplyMessage("저장했습니다. 방문자 화면에 바로 반영됩니다.");
+      showToast("Apply 페이지가 저장되어 홈페이지에 반영되었습니다.", "/apply");
     } catch (error) {
       const stale = error.status === 409;
       setApplyMessage(
@@ -1064,6 +1101,7 @@
       loadDraft(saved);
       fillCategorySelect(saved.categories);
       setSettingsMessage("설정을 저장했습니다. 방문자 화면을 새로고침하면 반영됩니다.");
+      showToast("메뉴·게시판·검색 설정이 저장되어 홈페이지에 반영되었습니다.", "/");
     } catch (error) {
       const stale = error.status === 409 && error.message.includes("먼저 수정");
       setSettingsMessage(

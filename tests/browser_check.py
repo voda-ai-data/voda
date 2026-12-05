@@ -82,6 +82,8 @@ def main():
                     admin.locator('#editor-form [name=body]').fill(body)
                     admin.locator('#save-button').click()
                     expect(admin.locator('#admin-message')).to_have_text('저장했습니다.')
+                    expect(admin.locator('#admin-toast')).to_contain_text('반영 완료')
+                    expect(admin.locator('#admin-toast')).to_contain_text(title)
 
                 def new():
                     admin.locator('#new-button').click()
@@ -188,6 +190,9 @@ def main():
                 admin.locator('#apply-photo-input').set_input_files(board_files[:1])
                 admin.locator('#apply-save-button').click()
                 expect(admin.locator('#apply-message')).to_have_text('저장했습니다. 방문자 화면에 바로 반영됩니다.')
+                expect(admin.locator('#admin-toast a')).to_have_attribute('href', '/apply')
+                admin.locator('.admin-toast-close').click()
+                expect(admin.locator('#admin-toast')).to_be_hidden()
                 visit('/apply')
                 expect(visitor.locator('#apply-tag')).to_have_text('모집 중')
                 expect(visitor.locator('#apply-heading')).to_have_text('2기 신입 회원 모집')
