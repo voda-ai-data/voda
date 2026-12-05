@@ -52,6 +52,7 @@ TABS = [
     ('schedule', '일정', 'all', False),
     ('attendance', '내 출결', 'all', False),
     ('late', '지각 사유', 'all', False),
+    ('correction', '출결 정정 신청', 'all', False),
     ('meetings', '회의 공지', 'staff', True),
     ('agendas', '안건지', 'staff', True),
     ('receipts', '영수증 청구', 'staff', True),
@@ -59,6 +60,7 @@ TABS = [
     ('checkin', '출석 QR', 'staff', True),
     ('board', '출결표', 'staff', True),
     ('latemgmt', '지각 사유 관리', 'staff', True),
+    ('corrmgmt', '출결 정정 관리', 'staff', True),
     ('events', '일정 관리', 'staff', True),
     ('members', '회원 명단', 'central', False),
 ]
@@ -406,7 +408,47 @@ def dashboard(actor: Actor = Depends(ready)):
             out['late'] = {'id': l['id'], 'reason': l['reason'], 'eta': l['eta'], 'status': l['status'],
                            'createdAt': l['created']} if l else None
             events.append(out)
-        return {'now': now_ms(), 'settings': read_portal(conn)['attendance'], 'events': events}
+        changes = [_change_out(r) for r in conn.execute(
+            'SELECT * FROM att_changes WHERE member_id=? ORDER BY created DESC', (actor.id,))]
+        return {'now': now_ms(), 'settings': read_portal(conn)['attendance'], 'events': events, 'changes': changes}
+
+
+# ---------------------------------------------------------------- attendance history
+
+ATT_STATUS_LABEL = {'present': '출석', 'manual': '출석(수동)', 'excused': '사유 인정', 'absent': '결석'}
+
+
+def _att_status(conn, event_id: str, member_id: str) -> str:
+    row = conn.execute('SELECT status FROM attendance WHERE event_id=? AND member_id=?', (event_id, member_id)).fetchone()
+    return row['status'] if row else 'absent'
+
+
+def _log_att(conn, event_id: str, member_id: str, before: str, after: str, source: str, actor: str = '', note: str = ''):
+    """Record every attendance change; sources: qr, staff, late, correction."""
+    if before == after:
+        return
+    conn.execute('INSERT INTO att_log(event_id, member_id, from_status, to_status, source, actor, note, at) '
+                 'VALUES(?,?,?,?,?,?,?,?)', (event_id, member_id, before, after, source, actor, note, now_ms()))
+
+
+def _apply_att(conn, event_id: str, member_id: str, status: str, note: str):
+    if status == 'absent':
+        conn.execute('DELETE FROM attendance WHERE event_id=? AND member_id=?', (event_id, member_id))
+    else:
+        conn.execute('INSERT INTO attendance(event_id, member_id, status, checked_at, note) VALUES(?,?,?,?,?) '
+                     'ON CONFLICT(event_id, member_id) DO UPDATE SET status=excluded.status, note=excluded.note',
+                     (event_id, member_id, status, now_ms(), note))
+
+
+def _log_out(r) -> dict:
+    return {'id': r['id'], 'eventId': r['event_id'], 'memberId': r['member_id'], 'from': r['from_status'],
+            'to': r['to_status'], 'source': r['source'], 'actor': r['actor'], 'note': r['note'], 'at': r['at']}
+
+
+def _change_out(r) -> dict:
+    return {'id': r['id'], 'eventId': r['event_id'], 'memberId': r['member_id'], 'from': r['from_status'],
+            'to': r['to_status'], 'reason': r['reason'], 'status': r['status'], 'createdAt': r['created'],
+            'decidedAt': r['decided'], 'decidedBy': r['decided_by'], 'decideNote': r['decide_note']}
 
 
 class CheckIn(BaseModel):
@@ -461,6 +503,7 @@ def check_in(body: CheckIn, actor: Actor = Depends(ready)):
         conn.execute('INSERT INTO attendance(event_id, member_id, status, checked_at, device_id, distance_m, note) '
                      "VALUES(?,?,'present',?,?,?,'')", (e['id'], actor.id, t, body.device or None,
                                                          None if dist is None else round(dist)))
+        _log_att(conn, e['id'], actor.id, 'absent', 'present', 'qr', actor.name)
     return {'already': False, 'status': 'present', 'checkedAt': t, 'title': e['title'],
             'distanceM': None if dist is None else round(dist)}
 
@@ -506,7 +549,7 @@ def cancel_late(event_id: str, actor: Actor = Depends(ready)):
 
 # ---------------------------------------------------------------- attendance management (staff)
 
-MANAGE_TABS = ('checkin', 'board', 'latemgmt', 'events')
+MANAGE_TABS = ('checkin', 'board', 'latemgmt', 'corrmgmt', 'events')
 
 
 def need_any(actor: Actor, tabs):
@@ -532,8 +575,10 @@ def manage_overview(actor: Actor = Depends(ready)):
                  'status': r['status'], 'createdAt': r['created'], 'decidedAt': r['decided']}
                 for r in conn.execute('SELECT * FROM late_requests ORDER BY created DESC')
                 if r['event_id'] in ids and r['member_id'] in mids]
+        changes = [_change_out(r) for r in conn.execute('SELECT * FROM att_changes ORDER BY created DESC')
+                   if r['event_id'] in ids and r['member_id'] in mids]
         return {'now': now_ms(), 'settings': read_portal(conn)['attendance'], 'events': events, 'members': members,
-                'attendance': attendance, 'late': late,
+                'attendance': attendance, 'late': late, 'changes': changes,
                 'canAllChapters': actor.sees_all_chapters, 'myChapterId': actor.chapter_id}
 
 
@@ -576,6 +621,7 @@ class SetAttendance(BaseModel):
     eventId: str = Field(min_length=1, max_length=60)
     memberId: str = Field(min_length=1, max_length=60)
     status: Literal['manual', 'excused', 'absent']
+    reason: str = Field(default='', max_length=300)
 
 
 @router.put('/manage/attendance')
@@ -587,13 +633,10 @@ def set_attendance(body: SetAttendance, actor: Actor = Depends(ready)):
         m = _scoped_member(conn, actor, body.memberId)
         if not applies(e, m['chapter_id']):
             raise HTTPException(422, '이 회원의 지부 일정이 아닙니다.')
-        if body.status == 'absent':
-            conn.execute('DELETE FROM attendance WHERE event_id=? AND member_id=?', (e['id'], m['id']))
-        else:
-            note = '운영진 수동 처리' if body.status == 'manual' else '운영진 사유 인정'
-            conn.execute('INSERT INTO attendance(event_id, member_id, status, checked_at, note) VALUES(?,?,?,?,?) '
-                         'ON CONFLICT(event_id, member_id) DO UPDATE SET status=excluded.status, note=excluded.note',
-                         (e['id'], m['id'], body.status, now_ms(), f'{note} · {actor.name}'))
+        before = _att_status(conn, e['id'], m['id'])
+        note = '운영진 수동 처리' if body.status == 'manual' else '운영진 사유 인정'
+        _apply_att(conn, e['id'], m['id'], body.status, f'{note} · {actor.name}')
+        _log_att(conn, e['id'], m['id'], before, body.status, 'staff', actor.name, body.reason.strip())
     return {'ok': True}
 
 
@@ -613,13 +656,114 @@ def decide_late(late_id: str, body: Decide, actor: Actor = Depends(ready)):
         _scoped_member(conn, actor, row['member_id'])
         conn.execute('UPDATE late_requests SET status=?, decided=? WHERE id=?',
                      ('approved' if body.approve else 'rejected', now_ms(), late_id))
+        before = _att_status(conn, row['event_id'], row['member_id'])
         if body.approve:
             conn.execute("INSERT OR IGNORE INTO attendance(event_id, member_id, status, checked_at, note) "
                          "VALUES(?,?,'excused',?,?)", (row['event_id'], row['member_id'], now_ms(), f'지각 사유 승인 · {actor.name}'))
         else:
             conn.execute("DELETE FROM attendance WHERE event_id=? AND member_id=? AND status='excused'",
                          (row['event_id'], row['member_id']))
+        _log_att(conn, row['event_id'], row['member_id'], before, _att_status(conn, row['event_id'], row['member_id']),
+                 'late', actor.name, '지각 사유 승인' if body.approve else '지각 사유 반려')
     return {'ok': True}
+
+
+# ---------------------------------------------------------------- attendance corrections
+
+class ChangeRequest(BaseModel):
+    eventId: str = Field(min_length=1, max_length=60)
+    to: Literal['present', 'excused']
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.post('/att-changes', status_code=201)
+def request_change(body: ChangeRequest, actor: Actor = Depends(ready)):
+    """A member asks staff to correct their own attendance for an event that has started."""
+    need_member(actor)
+    need(actor, 'correction')
+    reason = body.reason.strip()
+    if not reason:
+        raise HTTPException(422, '정정 사유를 작성해 주십시오.')
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM events WHERE id=?', (body.eventId,)).fetchone()
+        if not row or not applies(dict(row), actor.chapter_id):
+            raise HTTPException(404, '정정을 신청할 수 있는 일정이 아닙니다.')
+        if now_ms() < row['starts_at']:
+            raise HTTPException(409, '아직 시작하지 않은 일정입니다. 늦는 경우 지각 사유를 제출해 주십시오.')
+        before = _att_status(conn, row['id'], actor.id)
+        if before in ('present', 'manual') or (before == 'excused' and body.to == 'excused'):
+            raise HTTPException(409, f"현재 출결이 이미 '{ATT_STATUS_LABEL[before]}'입니다.")
+        if conn.execute("SELECT 1 FROM att_changes WHERE event_id=? AND member_id=? AND status='pending'",
+                        (row['id'], actor.id)).fetchone():
+            raise HTTPException(409, '이 일정에 처리 대기 중인 정정 신청이 있습니다.')
+        cid = str(uuid4())
+        conn.execute("INSERT INTO att_changes(id, event_id, member_id, from_status, to_status, reason, status, created) "
+                     "VALUES(?,?,?,?,?,?,'pending',?)", (cid, row['id'], actor.id, before, body.to, reason, now_ms()))
+        return _change_out(conn.execute('SELECT * FROM att_changes WHERE id=?', (cid,)).fetchone())
+
+
+@router.delete('/att-changes/{change_id}')
+def cancel_change(change_id: str, actor: Actor = Depends(ready)):
+    need_member(actor)
+    with db() as conn:
+        conn.execute("DELETE FROM att_changes WHERE id=? AND member_id=? AND status='pending'", (change_id, actor.id))
+    return {'ok': True}
+
+
+class ChangeDecision(BaseModel):
+    approve: bool
+    note: str = Field(default='', max_length=300)
+
+
+@router.post('/manage/att-changes/{change_id}')
+def decide_change(change_id: str, body: ChangeDecision, actor: Actor = Depends(ready)):
+    need(actor, 'corrmgmt')
+    note = body.note.strip()
+    if not body.approve and not note:
+        raise HTTPException(422, '반려 사유를 작성해 주십시오.')
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute('SELECT * FROM att_changes WHERE id=?', (change_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, '정정 신청을 찾을 수 없습니다.')
+        _scoped_event(conn, actor, row['event_id'])
+        _scoped_member(conn, actor, row['member_id'])
+        if row['status'] != 'pending':
+            raise HTTPException(409, '이미 처리된 신청입니다.')
+        conn.execute('UPDATE att_changes SET status=?, decided=?, decided_by=?, decide_note=? WHERE id=?',
+                     ('approved' if body.approve else 'rejected', now_ms(), actor.name, note, change_id))
+        if body.approve:
+            before = _att_status(conn, row['event_id'], row['member_id'])
+            after = 'manual' if row['to_status'] == 'present' else 'excused'
+            _apply_att(conn, row['event_id'], row['member_id'], after, f'출결 정정 승인 · {actor.name}')
+            _log_att(conn, row['event_id'], row['member_id'], before, after, 'correction', actor.name, row['reason'])
+        return _change_out(conn.execute('SELECT * FROM att_changes WHERE id=?', (change_id,)).fetchone())
+
+
+@router.get('/manage/att-log')
+def attendance_log(eventId: str = '', memberId: str = '', actor: Actor = Depends(ready)):
+    """Change history for one cell of the board (or a whole event / member)."""
+    need_any(actor, ('board', 'corrmgmt'))
+    if not eventId and not memberId:
+        raise HTTPException(422, '일정이나 회원을 지정해 주십시오.')
+    with db() as conn:
+        if eventId:
+            _scoped_event(conn, actor, eventId)
+        if memberId:
+            _scoped_member(conn, actor, memberId)
+        sql, args = 'SELECT * FROM att_log WHERE 1=1', []
+        if eventId:
+            sql += ' AND event_id=?'; args.append(eventId)
+        if memberId:
+            sql += ' AND member_id=?'; args.append(memberId)
+        rows = conn.execute(sql + ' ORDER BY at DESC LIMIT 200', args).fetchall()
+        out = []
+        for r in rows:
+            m = conn.execute('SELECT chapter_id FROM members WHERE id=?', (r['member_id'],)).fetchone()
+            if actor.sees_all_chapters or (m and m['chapter_id'] == actor.chapter_id):
+                out.append(_log_out(r))
+        return {'log': out}
 
 
 class EventBody(BaseModel):

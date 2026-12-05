@@ -63,6 +63,8 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Permission model: the admin account (`admins` table) is absolute; the representative is `settings.portal.presidentId` and has full rights only while assigned; member roles are `member`, `chapter`, `central`. Every tab check runs on the server through `Actor.can(tab)` and chapter scoping through `Actor.scope()`.
 - Never store phone numbers. The roster import derives `initial_id` (chapter code + last four digits) and discards the number. Do not commit real roster data; tests use fictional names.
 - Members must finish `/api/portal/account/setup` before any other portal call (`ready` dependency returns 403 while `must_change` is set).
+- Every attendance change goes through `_apply_att()` / `_log_att()` so `att_log` keeps who changed what and why (sources: qr, staff, late, correction). Keep that when adding a new way to change attendance.
+- The portal menu tree (대분류 > 중분류 > 소분류) is `MENU` in `portal/portal.js`; it only arranges tabs the server returns. A new tab needs an entry in `TABS` (server) and a place in `MENU` (unplaced tabs fall into "기타").
 - `portal/portal.js` renders with template strings; every server value passes through `esc()`. This is the one exception to the `textContent` rule below; keep it escaped.
 - Portal copy uses formal Korean (합니다체), like the rest of the site.
 

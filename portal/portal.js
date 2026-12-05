@@ -37,6 +37,7 @@ const ICONS = {
   x: '<path d="M6 6l12 12M18 6L6 18"/>',
   refresh: '<path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/>',
   logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>',
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   qr: '<rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><path d="M14 14h2v2h-2zM18 18h2v2h-2zM14 18v2M18 14h2"/>',
   msg: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
   user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5"/>',
@@ -384,14 +385,68 @@ function roleText() {
 /* ============================== shell ============================== */
 function allTabs() {
   // The admin account has no personal attendance, so member-only views are left out for it.
-  const personal = ['home', 'schedule', 'attendance', 'late'];
+  const personal = ['home', 'schedule', 'attendance', 'late', 'correction'];
   const tabs = S.me.tabs.filter(t => isMember() || !personal.includes(t.id));
   if (S.me.isSuper) tabs.push({ id: 'settings', label: '포털 설정' });
   return tabs;
 }
+/* Menu tree: 대분류 (section) > 중분류 (group) > 소분류 (tab). Tabs stay the permission unit;
+   the tree only arranges what the server says this person may open. */
+const MENU = [
+  { id: 'my', label: '내 활동', groups: [{ label: '홈', tabs: ['home'] }, { label: '일정', tabs: ['schedule'] }, { label: '출결', tabs: ['attendance', 'late', 'correction'] }] },
+  { id: 'att', label: '출결 관리', groups: [{ label: '현장 출석', tabs: ['checkin'] }, { label: '출결 기록', tabs: ['board'] }, { label: '요청 처리', tabs: ['latemgmt', 'corrmgmt'] }, { label: '일정', tabs: ['events'] }] },
+  { id: 'ops', label: '운영 업무', groups: [{ label: '회의', tabs: ['meetings', 'agendas'] }, { label: '재정', tabs: ['receipts'] }, { label: '자료', tabs: ['docs'] }] },
+  { id: 'admin', label: '포털 관리', groups: [{ label: '회원', tabs: ['members'] }, { label: '설정', tabs: ['settings'] }] },
+];
+function menuTree() {
+  const tabs = allTabs(), byId = new Map(tabs.map(t => [t.id, t])), placed = new Set();
+  const tree = MENU.map(sec => ({ ...sec, groups: sec.groups.map(g => {
+    const items = g.tabs.filter(id => byId.has(id)).map(id => { placed.add(id); return byId.get(id); });
+    return { label: g.label, items };
+  }).filter(g => g.items.length) })).filter(sec => sec.groups.length);
+  const rest = tabs.filter(t => !placed.has(t.id));
+  if (rest.length) tree.push({ id: 'etc', label: '기타', groups: [{ label: '기타', items: rest }] });
+  return tree;
+}
+function menuPath(tree, tab) {
+  for (const sec of tree) for (const g of sec.groups) { const it = g.items.find(t => t.id === tab); if (it) return { sec, g, it }; }
+  return null;
+}
+function tabBadges() {
+  const n = {};
+  if (S.adm) {
+    n.latemgmt = S.adm.late.filter(l => l.status === 'pending').length;
+    n.corrmgmt = (S.adm.changes || []).filter(c => c.status === 'pending').length;
+  }
+  if (S.receipts && S.me.isSuper) n.receipts = S.receipts.receipts.filter(r => r.status === 'pending').length;
+  return n;
+}
+function megaMenu(tree, focusSec) {
+  const cur = menuPath(tree, S.tab), active = tree.find(x => x.id === focusSec) || (cur && cur.sec) || tree[0], badges = tabBadges();
+  const b = id => badges[id] ? `<span class="badge-n">${badges[id]}</span>` : '';
+  return `<div class="mega" id="mega" role="dialog" aria-modal="true" aria-label="전체 메뉴">
+    <div class="mega-in">
+      <div class="mega-side"><div class="mega-head"><img src="${LOGO}" alt="VODA" width="82" height="24"><button class="btn sm onband" data-act="menu-close" aria-label="메뉴 닫기">${ic('x')}</button></div>
+        <ul class="mega-secs" role="tablist" aria-orientation="vertical">${tree.map(sec => `<li><button role="tab" data-act="menu-sec" data-v="${sec.id}" aria-selected="${sec === active}">${esc(sec.label)}${sec.groups.some(g => g.items.some(t => badges[t.id])) ? '<i class="mega-dot" aria-hidden="true"></i>' : ''}</button></li>`).join('')}</ul></div>
+      <div class="mega-cols" role="tabpanel" aria-label="${esc(active.label)}">${active.groups.map(g => `<section class="mega-col"><h3>${esc(g.label)}</h3>
+        <ul>${g.items.map(t => `<li><button data-act="tab" data-v="${t.id}" ${S.tab === t.id ? 'aria-current="page"' : ''}>${esc(t.label)}${b(t.id)}</button></li>`).join('')}</ul></section>`).join('')}</div>
+    </div></div>`;
+}
+function openMenu(secId) {
+  const old = document.getElementById('mega'); if (old) old.remove();
+  document.body.insertAdjacentHTML('beforeend', megaMenu(menuTree(), secId));
+  document.body.classList.add('no-scroll');
+  const btn = document.querySelector('#mega [aria-selected=true]'); if (btn) btn.focus();
+}
+function closeMenu(restore = true) {
+  const m = document.getElementById('mega'); if (!m) return;
+  m.remove(); document.body.classList.remove('no-scroll');
+  if (restore) { const b = document.querySelector('[data-act=menu-open]'); if (b) b.focus(); }
+}
 const VIEWS = {
   home: () => needDash(partHome), schedule: () => needDash(partSched), attendance: () => needDash(partAtt), late: () => needDash(partLate),
-  checkin: () => needAdm(admQrList), board: () => needAdm(admBoard), latemgmt: () => needAdm(admLate), events: () => needAdm(admSess),
+  correction: () => needDash(partCorrection),
+  checkin: () => needAdm(admQrList), board: () => needAdm(admBoard), latemgmt: () => needAdm(admLate), corrmgmt: () => needAdm(admCorr), events: () => needAdm(admSess),
   members: viewMembers, receipts: viewReceipts, meetings: () => viewPosts('meetings'), agendas: () => viewPosts('agendas'),
   docs: () => viewPosts('docs'), settings: viewSettings
 };
@@ -405,11 +460,13 @@ function render() {
   if (S.qrSid) return renderQr();
   const tabs = allTabs();
   if (!tabs.some(t => t.id === S.tab)) S.tab = tabs[0] ? tabs[0].id : 'home';
-  const pendLate = S.adm ? S.adm.late.filter(l => l.status === 'pending').length : 0;
-  const pendRcpt = S.receipts && S.me.isSuper ? S.receipts.receipts.filter(r => r.status === 'pending').length : 0;
-  const badge = id => (id === 'latemgmt' && pendLate) ? `<span class="badge-n">${pendLate}</span>` : (id === 'receipts' && pendRcpt) ? `<span class="badge-n">${pendRcpt}</span>` : '';
+  const tree = menuTree(), path = menuPath(tree, S.tab), badges = tabBadges();
+  const badge = id => badges[id] ? `<span class="badge-n">${badges[id]}</span>` : '';
+  const secBadge = sec => sec.groups.some(g => g.items.some(t => badges[t.id])) ? '<i class="mega-dot" aria-hidden="true"></i>' : '';
+  const subItems = path ? path.sec.groups.map(g => (g.items.length > 1 || g.label !== g.items[0].label ? `<span class="sub-g" aria-hidden="true">${esc(g.label)}</span>` : '') +
+    g.items.map(t => `<button data-act="tab" data-v="${t.id}" ${S.tab === t.id ? 'aria-current="page"' : ''}>${esc(t.label)}${badge(t.id)}</button>`).join('')).join('<i class="sub-sep" aria-hidden="true"></i>') : '';
   const gw = document.querySelector('.gwrap'); const keep = gw ? [gw.scrollLeft, gw.scrollTop] : null;
-  const strip = document.querySelector('.atabs'); const keepStrip = strip ? strip.scrollLeft : 0;
+  const strip = document.querySelector('.subnav-in'); const keepStrip = strip ? strip.scrollLeft : 0;
   $app.innerHTML = `<div class="band"><div class="wrap">
     <div class="top"><a href="/" aria-label="VODA 홈페이지로"><img class="logo" src="${LOGO}" alt="VODA" width="82" height="24"></a>
       <span class="chip onband">${esc(roleText())}</span>
@@ -417,18 +474,21 @@ function render() {
       ${isMember() ? `<button class="btn sm onband" data-act="account" aria-label="내 계정">${ic('user')}</button>` : ''}
       <button class="btn sm onband" data-act="refresh" aria-label="새로고침">${ic('refresh')}</button>
       <button class="btn sm onband" data-act="logout" aria-label="로그아웃">${ic('logout')}</button></div></div>
-    <nav class="atabs" aria-label="포털 메뉴">${tabs.map(t => `<button data-act="tab" data-v="${t.id}" ${S.tab === t.id ? 'aria-current="page"' : ''}>${esc(t.label)}${badge(t.id)}</button>`).join('')}</nav>
+    <nav class="atabs secs" aria-label="포털 대분류 메뉴"><button class="menu-all" data-act="menu-open" aria-haspopup="dialog" aria-label="전체 메뉴 열기">${ic('menu')}<span>전체 메뉴</span></button>
+      ${tree.map(sec => `<button data-act="sec" data-v="${sec.id}" ${path && path.sec === sec ? 'aria-current="true"' : ''}>${esc(sec.label)}${secBadge(sec)}</button>`).join('')}</nav>
     ${S.tab === 'home' && isMember() && S.dash ? partHero() : ''}
-  </div></div><main class="wrap">${VIEWS[S.tab]()}</main>`;
+  </div></div>
+  ${subItems ? `<nav class="subnav" aria-label="${esc(path.sec.label)} 메뉴"><div class="wrap"><div class="subnav-in">${subItems}</div></div></nav>` : ''}
+  <main class="wrap">${path ? `<div class="crumb"><p><span>${esc(path.sec.label)}</span><span aria-hidden="true">›</span><span>${esc(path.g.label)}</span></p><h1>${esc(path.it.label)}</h1></div>` : ''}${VIEWS[S.tab]()}</main>`;
   if (keep) { const g = document.querySelector('.gwrap'); if (g) { g.scrollLeft = keep[0]; g.scrollTop = keep[1]; } }
-  const ns = document.querySelector('.atabs'); if (ns) { ns.scrollLeft = keepStrip; const cur = ns.querySelector('[aria-current]'); if (cur && !keepStrip) cur.scrollIntoView({ block: 'nearest', inline: 'center' }); }
+  const ns = document.querySelector('.subnav-in'); if (ns) { ns.scrollLeft = keepStrip; const cur = ns.querySelector('[aria-current]'); if (cur && !keepStrip) cur.scrollIntoView({ block: 'nearest', inline: 'center' }); }
   startTimers();
 }
 async function loadTab(tab, silent) {
   try {
-    if (['home', 'schedule', 'attendance', 'late'].includes(tab) && isMember()) {
+    if (['home', 'schedule', 'attendance', 'late', 'correction'].includes(tab) && isMember()) {
       const d = await api(P + '/dashboard'); clockOffset = d.now - Date.now(); S.dash = d;
-    } else if (['checkin', 'board', 'latemgmt', 'events'].includes(tab)) {
+    } else if (['checkin', 'board', 'latemgmt', 'corrmgmt', 'events'].includes(tab)) {
       const d = await api(P + '/manage/overview'); clockOffset = d.now - Date.now(); S.adm = indexAdm(d);
     } else if (tab === 'members') S.members = await api(P + '/members');
     else if (tab === 'receipts') S.receipts = await api(P + '/receipts');
@@ -531,7 +591,7 @@ function partAtt() {
     const k = timing(e);
     return `<div class="li"><div class="d num">${fMD(k.st)}<small>${kp(k.st).weekday}요일</small></div>
       <div><div class="t">${esc(e.title)}</div><div class="s">${esc(KINDS[e.kind])}${e.required ? '' : ' · 선택'} · ${fTime(k.st)}</div></div>
-      <div class="r">${stateBadge(st)}${e.attendance ? `<div class="s num">${fTime(e.attendance.checkedAt)}${e.attendance.status === 'present' ? ' 체크' : ''}</div>` : ''}</div></div>`;
+      <div class="r">${stateBadge(st)}${e.attendance ? `<div class="s num">${fTime(e.attendance.checkedAt)}${e.attendance.status === 'present' ? ' 체크' : ''}</div>` : ''}${corrOk(e, t) && can('correction') ? `<div class="s"><button class="btn sm ghost" data-act="go-corr" data-s="${esc(e.id)}">정정 신청</button></div>` : ''}</div></div>`;
   }).join('');
   return `<div class="narrow" style="margin-left:0"><section class="sect"><div class="stats">
       <div class="stat"><div class="n num">${c.attended}<span class="small mute"> / ${c.threshold}</span></div><div class="l">출석 / 수료 기준</div></div>
@@ -540,7 +600,7 @@ function partAtt() {
       <div class="stat"><div class="n num">${cnt.absent}</div><div class="l">결석</div></div></div>
     <div class="verdict ${verdict(c).tone}" style="background:var(--navy);color:#fff;margin:0 0 14px"><p>${verdict(c).main}</p></div>
     <div class="list">${rows || '<div class="empty">아직 일정이 없습니다.</div>'}</div>
-    <p class="small mute" style="margin-top:10px">출석 시간은 QR로 체크한 시각입니다. 사유 인정은 지각 사유가 승인된 경우입니다.</p></section></div>`;
+    <p class="small mute" style="margin-top:10px">출석 시간은 QR로 체크한 시각입니다. 사유 인정은 지각 사유가 승인된 경우입니다. 출결이 실제와 다르면 "정정 신청"으로 운영진에게 변경을 요청하십시오.</p></section></div>`;
 }
 function partLate() {
   const d = S.dash, t = now();
@@ -561,6 +621,37 @@ function partLate() {
       <div><div class="t">${esc(e.title)}</div><div class="s">${esc(e.late.reason)}${e.late.eta ? ' · ' + esc(e.late.eta) + ' 도착 예정' : ''}</div></div>
       <div class="r"><span class="chip ${LS[e.late.status][1]}">${LS[e.late.status][0]}</span>${e.late.status === 'pending' ? `<div class="s"><button class="btn sm ghost" data-act="late-cancel" data-s="${esc(e.id)}">취소</button></div>` : ''}</div></div>`).join('')}</div>`
       : '<div class="card empty">보낸 사유가 없습니다.</div>'}</section></div>`;
+}
+
+/* attendance corrections (member) */
+const CH_ST = { pending: ['처리 대기', 'b-warn'], approved: ['승인 · 반영됨', 'b-ok'], rejected: ['반려', 'b-bad'] };
+const ATT_LBL = { present: '출석', manual: '출석(수동)', excused: '사유 인정', absent: '결석' };
+const attOf = e => e.attendance ? e.attendance.status : 'absent';
+function corrOk(e, t = now()) {
+  if (t < e.startsAt || ['present', 'manual'].includes(attOf(e))) return false;
+  return !(S.dash.changes || []).some(c => c.eventId === e.id && c.status === 'pending');
+}
+function partCorrection() {
+  const d = S.dash, t = now();
+  const avail = d.events.filter(e => corrOk(e, t)).reverse();
+  const sel = avail.find(e => e.id === S.corrSid) || avail[0];
+  const evById = new Map(d.events.map(e => [e.id, e]));
+  const mine = d.changes || [];
+  return `<div class="narrow" style="margin-left:0"><section class="sect"><h2>신청서 작성</h2>
+    <p class="small mute" style="margin:6px 0 12px">출석했는데 결석으로 기록되었거나, 사유가 있어 결석한 일정의 출결 변경을 운영진에게 요청합니다. 운영진이 승인하면 출결에 바로 반영됩니다.</p>
+    ${avail.length ? `<form class="card" data-form="corr" novalidate>
+      <label class="f"><span>정정할 일정</span><select name="sid" data-chg="corr-sid">${avail.map(e => `<option value="${esc(e.id)}" ${e === sel ? 'selected' : ''}>${esc(fMD(e.startsAt) + ' ' + e.title + ' · 현재 ' + ATT_LBL[attOf(e)])}</option>`).join('')}</select></label>
+      <fieldset class="f choice"><legend>변경 요청</legend><div class="choice-row">
+        <label><input type="radio" name="to" value="present" checked> 출석으로 변경</label>
+        ${sel && attOf(sel) !== 'excused' ? '<label><input type="radio" name="to" value="excused"> 사유 인정(결석 사유 제출)</label>' : ''}</div></fieldset>
+      <label class="f"><span>사유</span><textarea name="reason" maxlength="500" required placeholder="예: 19:05에 도착했으나 QR 스캔 오류로 출석이 기록되지 않았습니다. 지부장 확인 가능합니다."></textarea><p class="help">확인할 수 있는 근거(도착 시각, 확인해 줄 운영진 등)를 함께 작성해 주십시오.</p></label>
+      <button class="btn pri block" type="submit">정정 신청 제출</button>
+    </form>` : '<div class="card empty">정정을 신청할 수 있는 일정이 없습니다.</div>'}</section>
+    <section class="sect"><h2>신청 내역</h2>${mine.length ? `<div class="list">${mine.map(c => { const e = evById.get(c.eventId); return `<div class="li"><div class="d num">${e ? fMD(e.startsAt) : '-'}<small>${e ? kp(e.startsAt).weekday + '요일' : ''}</small></div>
+      <div><div class="t">${esc(e ? e.title : '삭제된 일정')}</div><div class="s">${esc(ATT_LBL[c.from])} → ${esc(ATT_LBL[c.to === 'present' ? 'present' : 'excused'])} · ${esc(c.reason)}</div>
+      ${c.status !== 'pending' ? `<div class="s">${esc(c.decidedBy)} 처리${c.decideNote ? ' · ' + esc(c.decideNote) : ''}</div>` : ''}</div>
+      <div class="r"><span class="chip ${CH_ST[c.status][1]}">${CH_ST[c.status][0]}</span>${c.status === 'pending' ? `<div class="s"><button class="btn sm ghost" data-act="corr-cancel" data-id="${esc(c.id)}">취소</button></div>` : ''}</div></div>`; }).join('')}</div>`
+      : '<div class="card empty">신청 내역이 없습니다.</div>'}</section></div>`;
 }
 
 /* check-in */
@@ -696,11 +787,20 @@ function boardRows() {
 function cellSheet(sid, pid) {
   const a = S.adm, e = a.eById.get(sid), m = a.mById.get(pid), x = a.att.get(sid + '|' + pid);
   const st = cellState(e, m, now()), late = a.late.find(l => l.eventId === sid && l.memberId === pid);
-  const btn = (v, l, cls = '') => `<button class="btn block ${cls}" data-act="set-att" data-s="${esc(sid)}" data-p="${esc(pid)}" data-v="${v}" ${x && x.status === v ? 'disabled' : ''}>${l}</button>`;
+  const btn = (v, l, cls = '') => `<button class="btn block ${cls}" data-act="set-att" data-s="${esc(sid)}" data-p="${esc(pid)}" data-v="${v}" ${(x ? x.status === v : v === 'absent') ? 'disabled' : ''}>${l}</button>`;
+  const pendCh = (a.changes || []).find(c => c.eventId === sid && c.memberId === pid && c.status === 'pending');
   sheet(m.name + ' · ' + e.title, `<p class="small mute">${fDate(e.startsAt)} ${fRange(e)}</p>
     <p style="margin:10px 0">지금 상태: ${stateBadge(st === 'future' ? 'upcoming' : st)}${x ? ` <span class="small mute num">${fTime(x.checkedAt)}${x.distanceM != null ? ` · ${x.distanceM}m` : ''}${x.note ? ' · ' + esc(x.note) : ''}</span>` : ''}</p>
     ${late ? `<p class="notice">지각 사유 (${({ pending: '대기', approved: '승인', rejected: '반려' })[late.status]}): ${esc(late.reason)}</p>` : ''}
-    <div class="stack-y" style="margin-top:14px">${btn('manual', '출석으로 처리 (수동)', 'pri')}${btn('excused', '사유 인정 (출석으로 셈)')}${x ? btn('absent', '출석 기록 지우기 (결석)', 'danger') : ''}</div>`);
+    ${pendCh ? `<p class="notice">출결 정정 신청 (처리 대기): ${esc(ATT_LBL[pendCh.to])}로 변경 요청 · ${esc(pendCh.reason)}</p>` : ''}
+    <label class="f" style="margin-top:14px"><span>변경 사유 (변경 이력에 기록)</span><input id="att-reason" maxlength="300" placeholder="예: 현장 확인 결과 출석"></label>
+    <div class="stack-y">${btn('manual', '출석으로 변경 (수동)', 'pri')}${btn('excused', '사유 인정으로 변경 (출석으로 셈)')}${btn('absent', '결석으로 변경', 'danger')}</div>
+    <h3 style="margin-top:18px">변경 이력</h3><div id="att-log" class="small mute" style="margin-top:6px">불러오는 중…</div>`);
+  api(`${P}/manage/att-log?eventId=${encodeURIComponent(sid)}&memberId=${encodeURIComponent(pid)}`).then(r => {
+    const box = document.getElementById('att-log'); if (!box) return;
+    const SRC = { qr: 'QR 출석', staff: '운영진 변경', late: '지각 사유', correction: '정정 승인' };
+    box.innerHTML = r.log.length ? `<ul class="att-log">${r.log.map(l => `<li><span class="num">${fFull(l.at)}</span> · ${esc(SRC[l.source] || l.source)} · <b>${esc(ATT_LBL[l.from])} → ${esc(ATT_LBL[l.to])}</b>${l.actor ? ' · ' + esc(l.actor) : ''}${l.note ? '<br>' + esc(l.note) : ''}</li>`).join('')}</ul>` : '변경 이력이 없습니다.';
+  }).catch(() => { const box = document.getElementById('att-log'); if (box) box.textContent = '이력을 불러오지 못했습니다.'; });
 }
 function admLate() {
   const a = S.adm;
@@ -717,6 +817,23 @@ function admLate() {
   };
   return `<section><h2 style="margin-bottom:10px">확인 대기 ${pend.length}</h2>${pend.length ? `<div class="sess-grid">${pend.map(card).join('')}</div>` : '<div class="card empty">기다리는 지각 사유가 없습니다.</div>'}</section>
     ${done.length ? `<section class="sect"><h2 style="margin-bottom:10px">처리한 사유</h2><div class="sess-grid">${done.map(card).join('')}</div></section>` : ''}`;
+}
+function admCorr() {
+  const a = S.adm, changes = a.changes || [];
+  const pend = changes.filter(c => c.status === 'pending'), done = changes.filter(c => c.status !== 'pending').slice(0, 40);
+  const card = c => {
+    const m = a.mById.get(c.memberId), e = a.eById.get(c.eventId); if (!m || !e) return '';
+    return `<article class="card late-card"><div class="spread"><div><b>${esc(m.name)}</b> <span class="chip">${esc(chName(m.chapterId))}</span></div><span class="small mute num">${fFull(c.createdAt)}</span></div>
+      <p class="small mute">${esc(e.title)} · ${fDate(e.startsAt)} ${fTime(e.startsAt)} 시작</p>
+      <p class="small"><b>${esc(ATT_LBL[c.from])} → ${esc(ATT_LBL[c.to])}</b> 요청</p>
+      <p class="reason">${esc(c.reason)}</p>
+      ${c.status === 'pending' ? `<div class="acts" style="margin-top:4px"><button class="btn pri" data-act="corr-ok" data-id="${esc(c.id)}">${ic('check')}승인 · 반영</button><button class="btn" data-act="corr-no" data-id="${esc(c.id)}">반려</button><button class="btn ghost" data-act="cell" data-s="${esc(c.eventId)}" data-p="${esc(c.memberId)}">출결 기록 보기</button></div>`
+        : `<div class="spread"><span class="chip ${CH_ST[c.status][1]}">${CH_ST[c.status][0]}</span><span class="small mute">${esc(c.decidedBy)}${c.decideNote ? ' · ' + esc(c.decideNote) : ''}</span></div>`}
+    </article>`;
+  };
+  return `<p class="lead-text">회원이 제출한 출결 정정 신청입니다. 승인하면 출결표에 바로 반영되고 변경 이력이 남습니다. 승인 후 되돌리려면 출결표에서 해당 칸을 눌러 변경합니다.</p>
+    <section><h2 style="margin-bottom:10px">처리 대기 ${pend.length}</h2>${pend.length ? `<div class="sess-grid">${pend.map(card).join('')}</div>` : '<div class="card empty">처리할 정정 신청이 없습니다.</div>'}</section>
+    ${done.length ? `<section class="sect"><h2 style="margin-bottom:10px">처리한 신청</h2><div class="sess-grid">${done.map(card).join('')}</div></section>` : ''}`;
 }
 function admSess() {
   const a = S.adm, t = now(), total = +a.settings.requiredTotal || 11;
@@ -1059,7 +1176,7 @@ function startTimers() {
       el.style.width = (left / per * 100).toFixed(1) + '%';
       if (left <= 0) pollQr();
     }, 250));
-  } else if (['home', 'schedule', 'attendance', 'checkin', 'board', 'latemgmt'].includes(S.tab)) {
+  } else if (['home', 'schedule', 'attendance', 'checkin', 'board', 'latemgmt', 'corrmgmt'].includes(S.tab)) {
     timers.push(setInterval(() => { if (idle()) loadTab(S.tab, true); }, S.tab === 'home' ? 45000 : 30000));
   }
 }
@@ -1076,7 +1193,11 @@ const ACT = {
   'logout': () => logout(),
   'account': () => accountSheet(),
   'refresh': b => busy(b, () => loadTab(S.tab)),
-  'tab': b => setTab(b.dataset.v),
+  'tab': b => { closeMenu(false); setTab(b.dataset.v); },
+  'sec': b => { const sec = menuTree().find(x => x.id === b.dataset.v); if (sec) setTab(sec.groups[0].items[0].id); },
+  'menu-open': () => openMenu(),
+  'menu-close': () => closeMenu(),
+  'menu-sec': b => openMenu(b.dataset.v),
   'go-late': b => { S.lateSid = b.dataset.s; setTab('late'); },
   'ics': () => download('VODA-일정.ics', buildIcs(S.dash.events), 'text/calendar;charset=utf-8'),
   'scan': () => openScanner(),
@@ -1089,14 +1210,19 @@ const ACT = {
   'board-for': b => { const e = S.adm.eById.get(b.dataset.s); S.filt.ch = e && e.chapterId != null ? String(e.chapterId) : ''; setTab('board'); },
   'cell': b => cellSheet(b.dataset.s, b.dataset.p),
   'set-att': b => busy(b, async () => {
-    await api(P + '/manage/attendance', { method: 'PUT', body: { eventId: b.dataset.s, memberId: b.dataset.p, status: b.dataset.v } });
-    closeSheet(); await loadTab('board');
+    const r = document.getElementById('att-reason');
+    await api(P + '/manage/attendance', { method: 'PUT', body: { eventId: b.dataset.s, memberId: b.dataset.p, status: b.dataset.v, reason: r ? r.value : '' } });
+    closeSheet(); toast('출결을 변경했습니다.'); await loadTab(S.tab);
   }),
   'csv': () => {
     const csv = '\ufeff' + boardRows().map(r => r.map(x => { const v = String(x ?? ''); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(',')).join('\r\n');
     download(`VODA-출결-${fMD(now()).replace('/', '-')}.csv`, csv, 'text/csv;charset=utf-8');
   },
   'copy-board': () => copyText(boardRows().map(r => r.join('\t')).join('\n'), '표를 복사했습니다. 엑셀이나 구글 시트에 붙여넣으십시오.'),
+  'go-corr': b => { S.corrSid = b.dataset.s; setTab('correction'); },
+  'corr-cancel': b => busy(b, async () => { await api(P + '/att-changes/' + encodeURIComponent(b.dataset.id), { method: 'DELETE' }); toast('정정 신청을 취소했습니다.'); await loadTab('correction'); }),
+  'corr-ok': b => busy(b, async () => { await api(P + '/manage/att-changes/' + encodeURIComponent(b.dataset.id), { method: 'POST', body: { approve: true } }); toast('승인했습니다. 출결에 반영되었습니다.'); await loadTab('corrmgmt'); }),
+  'corr-no': b => sheet('반려 사유', `<form data-form="corr-reject" novalidate><input type="hidden" name="id" value="${esc(b.dataset.id)}"><label class="f"><span>사유 (회원에게 표시)</span><textarea name="note" required autofocus maxlength="300" placeholder="예: 해당 시간 출석 확인이 되지 않습니다."></textarea></label><button class="btn pri block" type="submit">반려</button></form>`),
   'late-ok': b => busy(b, async () => { await api(P + '/manage/late/' + encodeURIComponent(b.dataset.id), { method: 'POST', body: { approve: true } }); toast('승인했습니다. 출석으로 처리되었습니다.'); await loadTab('latemgmt'); }),
   'late-no': b => busy(b, async () => { await api(P + '/manage/late/' + encodeURIComponent(b.dataset.id), { method: 'POST', body: { approve: false } }); toast('반려했습니다.'); await loadTab('latemgmt'); }),
   'sess-new': () => sessForm(null),
@@ -1187,6 +1313,15 @@ const FORM = {
   late: async (f, fd) => {
     await api(P + '/late', { method: 'POST', body: { eventId: fd.get('sid'), reason: fd.get('reason'), eta: fd.get('eta') || '' } });
     S.lateSid = fd.get('sid'); toast('운영진에게 제출했습니다. 확인되면 출석으로 처리됩니다.'); await loadTab('late');
+  },
+  corr: async (f, fd) => {
+    if (!String(fd.get('reason') || '').trim()) throw new Error('정정 사유를 작성해 주십시오.');
+    await api(P + '/att-changes', { method: 'POST', body: { eventId: fd.get('sid'), to: fd.get('to') || 'present', reason: String(fd.get('reason') || '').trim() } });
+    S.corrSid = null; toast('정정 신청을 제출했습니다. 운영진이 확인합니다.'); await loadTab('correction');
+  },
+  'corr-reject': async (f, fd) => {
+    await api(P + '/manage/att-changes/' + encodeURIComponent(fd.get('id')), { method: 'POST', body: { approve: false, note: String(fd.get('note') || '').trim() } });
+    closeSheet(); toast('반려했습니다.'); await loadTab('corrmgmt');
   },
   sess: async (f, fd) => {
     const coord = String(fd.get('coord') || '').trim();
@@ -1287,6 +1422,7 @@ document.addEventListener('submit', e => {
 document.addEventListener('change', e => {
   const el = e.target, k = el.dataset && el.dataset.chg; if (!k) return;
   if (k === 'late-sid') { S.lateSid = el.value; render(); }
+  if (k === 'corr-sid') { S.corrSid = el.value; render(); }
   if (k === 'scan-file') { scanPhoto(el.files && el.files[0]); el.value = ''; }
   if (k === 'filt-ch') { S.filt.ch = el.value; render(); }
   if (k === 'mfilt-ch') { S.mfilt.ch = el.value; render(); }
@@ -1313,7 +1449,19 @@ document.addEventListener('input', e => {
     const again = document.querySelector(`[data-inp="${k}"]`); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (er) { } }
   }, 250);
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.getElementById('sheet') && !document.querySelector('.sheet-wrap .spin')) closeSheet(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (document.getElementById('sheet')) { if (!document.querySelector('.sheet-wrap .spin')) closeSheet(); return; }
+  closeMenu();
+});
+// Mega menu: a click on the dimmed backdrop closes it; hovering a section on desktop previews its groups.
+document.addEventListener('click', e => { if (e.target.id === 'mega') closeMenu(); });
+document.addEventListener('mouseover', e => {
+  const b = e.target.closest && e.target.closest('#mega [data-act=menu-sec]');
+  if (!b || b.getAttribute('aria-selected') === 'true' || !matchMedia('(hover:hover) and (min-width:761px)').matches) return;
+  document.getElementById('mega').outerHTML = megaMenu(menuTree(), b.dataset.v);
+  const nb = document.querySelector(`#mega [data-act=menu-sec][data-v="${b.dataset.v}"]`); if (nb) nb.focus({ preventScroll: true });
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.me && !S.me.mustChange && !S.qrSid && !document.getElementById('sheet')) loadTab(S.tab, true); });
 
 /* ============================== start ============================== */

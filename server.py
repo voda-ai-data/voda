@@ -45,7 +45,7 @@ SESSION_SECONDS = 12 * 3600
 LOGIN_WINDOW, LOGIN_LIMIT = 900, 10   # per client address
 ORPHAN_PHOTO_SECONDS = 24 * 3600      # unreferenced uploads older than this are purged
 MAX_PHOTOS_PER_ITEM = 20
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 # Canonical origin for search engines, e.g. https://voda.ai.kr. Falls back to the request origin.
 SITE_URL = os.environ.get('VODA_SITE_URL', '').strip().rstrip('/')
 
@@ -142,8 +142,27 @@ def _migrate_v4(conn):
         conn.execute('INSERT OR IGNORE INTO chapters(name, code, sort) VALUES(?,?,?)', (name, code, sort))
 
 
+def _migrate_v5(conn):
+    # Member portal: attendance correction requests and an attendance change history.
+    conn.executescript('''
+    CREATE TABLE IF NOT EXISTS att_changes (id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        from_status TEXT NOT NULL, to_status TEXT NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL,
+        created INTEGER NOT NULL, decided INTEGER, decided_by TEXT NOT NULL DEFAULT '',
+        decide_note TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS att_changes_member ON att_changes(member_id, created);
+    CREATE TABLE IF NOT EXISTS att_log (id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        from_status TEXT NOT NULL, to_status TEXT NOT NULL, source TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS att_log_target ON att_log(event_id, member_id, at);
+    ''')
+
+
 # Append new migrations here; never edit a released one. Index i upgrades user_version i -> i+1.
-MIGRATIONS = [_migrate_v1, _migrate_v2, _migrate_v3, _migrate_v4]
+MIGRATIONS = [_migrate_v1, _migrate_v2, _migrate_v3, _migrate_v4, _migrate_v5]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
