@@ -40,6 +40,7 @@
   }
 
   const INSTAGRAM_URL = "https://www.instagram.com/voda_data_ai";
+  const CONTACT_EMAIL = "2026voda@gmail.com";
   const BOARD_PAGE_SIZE = 6;
   const HOME_FEED_LIMIT = 6;
 
@@ -265,13 +266,29 @@
         text: "Instagram (@voda_data_ai)"
       }),
       el("a", {
+        href: `mailto:${CONTACT_EMAIL}`,
+        className: "footer-link",
+        text: CONTACT_EMAIL
+      }),
+      el("a", {
         href: "/admin",
         className: "footer-link footer-admin-link",
         text: "관리자"
       })
     );
 
-    footer.append(el("div", { className: "container footer-inner" }, brand, links));
+    const startYear = 2026;
+    const thisYear = new Date().getFullYear();
+    const years = thisYear > startYear ? `${startYear}–${thisYear}` : String(startYear);
+    const legal = el("div", { className: "footer-legal" },
+      el("p", { className: "footer-copyright", text: `© ${years} VODA (Value-Oriented Data Analysis). All rights reserved.` }),
+      el("p", { className: "footer-ai-notice", text: "이 홈페이지는 AI 도구를 활용하여 제작되었습니다." })
+    );
+
+    footer.append(
+      el("div", { className: "container footer-inner" }, brand, links),
+      el("div", { className: "container" }, legal)
+    );
   }
 
   /* ---------------------------------------------------------------- Home */

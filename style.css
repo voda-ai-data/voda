@@ -239,6 +239,22 @@ input {
   text-decoration: underline;
 }
 
+.footer-legal {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 24px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.8125rem;
+  color: var(--ink-muted);
+}
+
+.footer-legal p {
+  margin: 0;
+}
+
 .footer-admin-link {
   font-size: 0.8125rem;
   color: var(--ink-muted);
