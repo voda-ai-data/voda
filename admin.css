@@ -97,7 +97,8 @@ a {
 
 .admin-tabs {
   display: flex;
-  gap: 25px;
+  flex-wrap: wrap;
+  gap: 0 25px;
   margin: 25px 0;
   border-bottom: 1px solid var(--line);
 }
@@ -344,6 +345,10 @@ textarea:focus-visible {
     width: calc(100% - 32px);
   }
 
+  .admin-tabs {
+    gap: 0 14px;
+  }
+
   .admin-list-panel,
   .admin-editor {
     padding: 18px;
@@ -381,3 +386,6 @@ textarea:focus-visible {
   .settings-row, .settings-row.category-row { grid-template-columns: 1fr; }
   .settings-card { padding: 18px; }
 }
+.status-field { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 20px 0 0; padding: 0; border: 0; }
+.status-field legend { width: 100%; margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 700; }
+.status-field .checkbox-field { color: var(--navy); font-size: 15px; }

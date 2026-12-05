@@ -59,6 +59,10 @@ window.VodaAPI = (() => {
       settingsPromise = null;
       return request("/api/settings", {method: "PUT", body: JSON.stringify(settings)});
     },
+    applyPage: () => request("/api/pages/apply"),
+    saveApplyPage(page) {
+      return request("/api/pages/apply", {method: "PUT", body: JSON.stringify(page)});
+    },
     list: kind => request(`/api/content/${kind}`),
     get: (kind, id) => request(`/api/content/${kind}/${encodeURIComponent(id)}`),
     async save(kind, item, editing) {

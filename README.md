@@ -280,6 +280,7 @@ curl -fsS http://127.0.0.1:8000/api/health
 
 - **Board**: 관리자가 정하는 분류(기본 공지/활동/모집), 등록·수정·삭제, 글마다 사진 최대 20장 첨부, 고정 공지(2개), 제목 검색, 6개씩 페이지 이동
 - **사이트 설정** (관리자 > 메뉴·게시판·검색 설정): 상단 메뉴 이름·순서·표시 여부·외부/내부 링크 추가, 게시판 분류(탭) 추가·이름 변경·순서 변경·삭제(글이 남은 분류는 삭제 불가), 특정 분류 게시판을 상단 메뉴로 추가, 사이트 설명과 Google·네이버 사이트 확인 코드
+- **Apply 페이지** (관리자 > Apply 페이지): 모집 중/종료 상태, 상태 문구, 제목, 안내 내용, 버튼(최대 4개, 지원서 링크 등), 안내 이미지 1장
 - **검색 노출**: 페이지마다 제목·설명·canonical·Open Graph 태그를 서버에서 넣고, 게시글 주소(`/board?id=...`)는 글 제목·본문 요약으로 표시. `/robots.txt`, `/sitemap.xml`(게시글 포함) 자동 생성, 홈에 Organization 구조화 데이터
 - **Home**: Board 최신 글과 Activities를 합쳐 6개
 - **Activities**: 제목·설명·사진 최대 20장, 관리자에서 사진 순서 변경
@@ -348,6 +349,8 @@ curl -fsS http://127.0.0.1:8000/api/health
 | GET | `/api/health` | 상태 확인 (DB를 읽을 수 없으면 503) |
 | GET | `/api/settings` | 상단 메뉴, 게시판 분류, 사이트 설명, 확인 코드 |
 | PUT | `/api/settings` | 설정 저장 (관리자, 현재 `updatedAt` 필요, 충돌·사용 중인 분류 삭제 시 409) |
+| GET | `/api/pages/apply` | Apply 페이지 내용 |
+| PUT | `/api/pages/apply` | Apply 페이지 저장 (관리자, 현재 `updatedAt` 필요) |
 | GET | `/robots.txt`, `/sitemap.xml` | 검색엔진용 파일 |
 
 `kind`: `board`, `activities`, `projects`

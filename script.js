@@ -710,6 +710,53 @@
     });
   }
 
+  /* ---------------------------------------------------------------- Apply */
+
+  // The static HTML is the fallback; the admin-edited content replaces it once loaded.
+  async function initApplyPage() {
+    const section = document.getElementById("apply-status");
+    if (!section) return;
+    let page;
+    try {
+      page = await window.VodaAPI.applyPage();
+    } catch {
+      return;
+    }
+    const tag = document.getElementById("apply-tag");
+    tag.textContent = page.status;
+    tag.className = page.open ? "tag tag-accent" : "tag";
+    document.getElementById("apply-heading").textContent = page.heading;
+    const copy = document.getElementById("apply-copy");
+    copy.textContent = page.body;
+    copy.hidden = !page.body;
+
+    const buttons = document.getElementById("apply-buttons");
+    clear(buttons);
+    for (const button of page.buttons || []) {
+      const attrs = { href: button.href, className: button.primary ? "btn btn-primary" : "btn", text: button.label };
+      try {
+        if (new URL(button.href, window.location.origin).origin !== window.location.origin) {
+          attrs.target = "_blank";
+          attrs.rel = "noopener noreferrer";
+        }
+      } catch {
+        continue;
+      }
+      buttons.append(el("a", attrs));
+    }
+    buttons.hidden = !buttons.childElementCount;
+
+    section.querySelector(".apply-poster")?.remove();
+    if (page.photo) {
+      section.append(el("img", {
+        src: page.photo.url,
+        alt: `${page.heading} 안내 이미지`,
+        className: "apply-poster",
+        loading: "lazy"
+      }));
+    }
+  }
+
   /* ---------------------------------------------------------------- Init */
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -718,5 +765,6 @@
     initHiddenQuizTrigger();
     initHomeFeed();
     initBoardPage();
+    initApplyPage();
   });
 })();

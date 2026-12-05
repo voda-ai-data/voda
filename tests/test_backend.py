@@ -308,3 +308,30 @@ def test_search_engine_files_and_page_metadata():
     assert '<title>검색 노출 &quot;글&quot; | VODA 게시판</title>' in detail and 'content="첫 줄 둘째 줄"' in detail
     assert 'noindex' in public.get('/admin').text and 'canonical' not in public.get('/admin').text
     assert public.get('/favicon.ico').status_code == 200
+
+
+def test_apply_page_defaults_edit_and_poster_lifecycle():
+    public = new_client()
+    page = public.get('/api/pages/apply').json()
+    assert page['open'] is False and page['status'] == '모집 종료' and page['updatedAt'] == 0
+    body = {key: page[key] for key in ('open', 'status', 'heading', 'body', 'buttons', 'updatedAt')}
+    assert public.put('/api/pages/apply', json=body, headers=HEADERS).status_code == 401
+    client = authenticated()
+    bad = {**body, 'buttons': [{'label': '지원', 'href': 'javascript:alert(1)', 'primary': True}]}
+    assert client.put('/api/pages/apply', json=bad, headers=HEADERS).status_code == 422
+    poster = upload(client, 'red')
+    edited = {**body, 'open': True, 'status': '2기 모집 중', 'heading': '지원서 접수', 'body': '줄 1\n줄 2',
+              'buttons': [{'label': '지원서 작성', 'href': 'https://forms.gle/example', 'primary': True}],
+              'photo': {'id': poster}}
+    saved = client.put('/api/pages/apply', json=edited, headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+    saved = saved.json()
+    assert saved['open'] and saved['photo']['url'] == '/media/' + poster and saved['updatedAt'] > 0
+    assert client.put('/api/pages/apply', json=edited, headers=HEADERS).status_code == 409
+    with db() as conn:
+        server.purge_orphan_photos(conn, older_than=-1)
+    assert photo_exists(poster)  # the Apply poster is not an orphan
+    assert '지원서 접수. 줄 1 줄 2' in public.get('/apply').text  # page description for search engines
+    replaced = client.put('/api/pages/apply', json={**edited, 'photo': None, 'updatedAt': saved['updatedAt']}, headers=HEADERS)
+    assert replaced.status_code == 200 and replaced.json()['photo'] is None
+    assert not photo_exists(poster)

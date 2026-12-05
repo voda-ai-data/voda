@@ -51,7 +51,7 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Writes require the `X-Voda-Request: 1` header and the HttpOnly session cookie; authorization is checked on the server (`Depends(admin)`), never only by hiding buttons.
 - Concurrency: every update/delete carries `updatedAt`; mismatch returns 409. Keep this contract when adding endpoints.
 - Photos: re-encoded to metadata-free WebP by `encode_webp()`. Deleting a post or removing a photo deletes the photo row when no other post references it.
-- Site settings (nav menu, board categories, site description, search verification codes) live in the `settings` table and are edited at `/api/settings`. Board categories are not hard-coded: validate against `read_settings()`, and never hard-code menu items or category buttons in HTML.
+- Site settings (nav menu, board categories, site description, search verification codes) live in the `settings` table and are edited at `/api/settings`. The Apply page content (status, text, buttons, optional poster photo) is the `apply` row, edited at `/api/pages/apply`; its poster counts as a photo reference in `_referenced_photo_ids()`. Board categories are not hard-coded: validate against `read_settings()`, and never hard-code menu items or category buttons in HTML.
 - Public pages are served by `render_page()`, which injects title/description/canonical/Open Graph tags into the `<title>` position. A new public page needs an entry in `PAGE_META` too.
 - Public files are an explicit allowlist (`PAGES`, `ASSETS`, `/images`, `/analysis`). Adding a root page or script means adding it there.
 - Request body caps live in `GuardMiddleware` (1 MB JSON, 10 MB + 64 KB upload) and in the Caddyfile (`max_size 11MB`); change both together.

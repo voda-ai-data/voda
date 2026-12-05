@@ -353,22 +353,29 @@ def _photo_ids(item) -> set[str]:
     return {p['id'] for p in item.get('photos', [])}
 
 
-def _delete_unreferenced(conn, candidates: set[str]):
-    """Delete photos from `candidates` that no remaining item references."""
-    if not candidates:
-        return
+def _referenced_photo_ids(conn) -> set[str]:
+    """Photos used by any post or by the Apply page poster."""
     referenced = set()
     for row in conn.execute('SELECT data FROM items'):
         referenced |= _photo_ids(json.loads(row['data']))
+    row = conn.execute("SELECT data FROM settings WHERE key='apply'").fetchone()
+    if row and (json.loads(row['data']).get('photo') or {}).get('id'):
+        referenced.add(json.loads(row['data'])['photo']['id'])
+    return referenced
+
+
+def _delete_unreferenced(conn, candidates: set[str]):
+    """Delete photos from `candidates` that nothing references any more."""
+    if not candidates:
+        return
+    referenced = _referenced_photo_ids(conn)
     for photo_id in candidates - referenced:
         conn.execute('DELETE FROM photos WHERE id=?', (photo_id,))
 
 
 def purge_orphan_photos(conn, older_than: float = ORPHAN_PHOTO_SECONDS) -> int:
     """Remove uploads never attached to any item (abandoned editor sessions)."""
-    referenced = set()
-    for row in conn.execute('SELECT data FROM items'):
-        referenced |= _photo_ids(json.loads(row['data']))
+    referenced = _referenced_photo_ids(conn)
     stale =[r['id'] for r in conn.execute('SELECT id FROM photos WHERE created<?', (time.time() - older_than,))
              if r['id'] not in referenced]
     for photo_id in stale:
@@ -571,6 +578,86 @@ def update_settings(body: SiteSettings, username=Depends(admin)):
         return read_settings(conn)
 
 
+# ---------------------------------------------------------------- Apply page
+
+DEFAULT_APPLY = {
+    'open': False,
+    'status': '모집 종료',
+    'heading': '현재 모집 기간이 아닙니다',
+    'body': '모집 소식은 Board와 VODA 인스타그램(@voda_data_ai)에서 확인해주세요.',
+    'buttons': [
+        {'label': 'VODA 인스타그램 바로가기 (새 탭)', 'href': 'https://www.instagram.com/voda_data_ai', 'primary': True},
+        {'label': 'Board 확인하기', 'href': '/board', 'primary': False},
+    ],
+    'photo': None,
+}
+
+
+class ApplyButton(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    label: str = Field(min_length=1, max_length=40)
+    href: str = Field(min_length=1, max_length=2000)
+    primary: bool = False
+
+
+class ApplyPage(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    open: bool = False
+    status: str = Field(min_length=1, max_length=20)
+    heading: str = Field(min_length=1, max_length=80)
+    body: str = Field(default='', max_length=3000)
+    buttons: list[ApplyButton] = Field(default_factory=list, max_length=4)
+    photo: PhotoRef | None = None
+    updatedAt: int | None = None
+
+
+def read_apply(conn) -> dict:
+    row = conn.execute("SELECT data, updated FROM settings WHERE key='apply'").fetchone()
+    saved = json.loads(row['data']) if row else {}
+    return {**json.loads(json.dumps(DEFAULT_APPLY)), **saved, 'updatedAt': row['updated'] if row else 0}
+
+
+@app.get('/api/pages/apply')
+def get_apply_page():
+    with db() as conn:
+        return read_apply(conn)
+
+
+@app.put('/api/pages/apply')
+def update_apply_page(body: ApplyPage, username=Depends(admin)):
+    status, heading = body.status.strip(), body.heading.strip()
+    if not status or not heading:
+        raise HTTPException(422, '모집 상태 문구와 제목을 입력해주세요.')
+    buttons = []
+    for button in body.buttons:
+        label, href = button.label.strip(), button.href.strip()
+        if not label:
+            raise HTTPException(422, '버튼 이름을 입력해주세요.')
+        validate_link(href, '버튼 주소')
+        buttons.append({'label': label, 'href': href, 'primary': button.primary})
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        current = read_apply(conn)
+        if body.updatedAt != current['updatedAt']:
+            raise HTTPException(409, '다른 곳에서 먼저 수정되었습니다.')
+        photo = None
+        if body.photo:
+            row = conn.execute('SELECT name FROM photos WHERE id=?', (body.photo.id,)).fetchone()
+            if not row:
+                raise HTTPException(422, '사진이 없습니다. 다시 업로드해주세요.')
+            photo = {'id': body.photo.id, 'name': row['name'], 'url': '/media/' + body.photo.id}
+        now = max(int(time.time() * 1000), current['updatedAt'] + 1)
+        data = {'open': body.open, 'status': status, 'heading': heading, 'body': body.body.strip(),
+                'buttons': buttons, 'photo': photo}
+        conn.execute("INSERT INTO settings(key, data, updated) VALUES('apply',?,?) "
+                     'ON CONFLICT(key) DO UPDATE SET data=excluded.data, updated=excluded.updated',
+                     (json.dumps(data, ensure_ascii=False), now))
+        old = (current.get('photo') or {}).get('id')
+        if old and old != (photo or {}).get('id'):
+            _delete_unreferenced(conn, {old})
+        return read_apply(conn)
+
+
 # ---------------------------------------------------------------- photos
 
 def encode_webp(raw: bytes) -> bytes:
@@ -679,7 +766,10 @@ def render_page(name: str, request: Request) -> Response:
         if post_id:
             row = conn.execute("SELECT data FROM items WHERE kind='board' AND id=?", (post_id,)).fetchone()
             post = json.loads(row['data']) if row else None
+        apply_page = read_apply(conn) if name == 'apply' else None
     title, description = PAGE_META[name]
+    if apply_page:
+        description = _plain_summary(f"{apply_page['heading']}. {apply_page['body']}")
     description = description or settings['siteDescription'] or DEFAULT_SETTINGS['siteDescription']
     canonical = origin + PAGE_PATHS[name]
     image = origin + '/images/og-image.png'

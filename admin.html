@@ -54,9 +54,63 @@
       <button type="button" data-tab="activities"
         aria-pressed="false">Activities</button>
 
+      <button type="button" data-tab="apply"
+        aria-pressed="false">Apply 페이지</button>
+
       <button type="button" data-tab="settings"
         aria-pressed="false">메뉴·게시판·검색 설정</button>
     </nav>
+
+    <section id="apply-panel" class="settings-panel" aria-labelledby="apply-panel-heading" hidden>
+      <form id="apply-form">
+        <section class="settings-card">
+          <h3 id="apply-panel-heading">Apply 페이지 (지원 안내)</h3>
+          <p class="settings-help">상단 메뉴 Apply 페이지에 보이는 내용입니다. 저장하면 방문자 화면에 바로 반영됩니다.
+            메뉴 이름(Apply)은 '메뉴·게시판·검색 설정' 탭에서 바꿉니다.</p>
+          <fieldset class="status-field">
+            <legend>모집 상태</legend>
+            <label class="checkbox-field"><input type="radio" name="open" value="true"> 모집 중</label>
+            <label class="checkbox-field"><input type="radio" name="open" value="false"> 모집 종료</label>
+          </fieldset>
+          <label class="field">
+            상태 표시 문구 (예: 2기 모집 중)
+            <input name="status" maxlength="20" required>
+          </label>
+          <label class="field">
+            제목
+            <input name="heading" maxlength="80" required>
+          </label>
+          <label class="field">
+            안내 내용 (모집 기간, 대상, 일정 등)
+            <textarea name="pageBody" rows="7" maxlength="3000"></textarea>
+          </label>
+        </section>
+
+        <section class="settings-card" aria-labelledby="apply-buttons-heading">
+          <div class="panel-heading">
+            <h3 id="apply-buttons-heading">버튼</h3>
+            <button type="button" id="add-apply-button" class="small-button">+ 버튼 추가</button>
+          </div>
+          <p class="settings-help">지원서(구글폼) 링크, 인스타그램 등 최대 4개입니다. '강조'를 켜면 청록색 버튼으로 표시됩니다.</p>
+          <ol id="apply-button-rows" class="settings-rows"></ol>
+        </section>
+
+        <section class="settings-card" aria-labelledby="apply-photo-heading">
+          <h3 id="apply-photo-heading">안내 이미지 (선택)</h3>
+          <p class="settings-help">모집 포스터 등 한 장을 올릴 수 있습니다. JPG·PNG·WebP, 10MB·4천만 화소 이하입니다.</p>
+          <label class="field">
+            이미지 선택
+            <input type="file" id="apply-photo-input" accept="image/jpeg,image/png,image/webp">
+          </label>
+          <div id="apply-photo-preview" class="image-preview"></div>
+        </section>
+
+        <p id="apply-message" class="admin-message" role="status"></p>
+        <div class="editor-actions">
+          <button type="submit" id="apply-save-button" class="primary-button">Apply 페이지 저장</button>
+        </div>
+      </form>
+    </section>
 
     <section id="settings-panel" class="settings-panel" aria-labelledby="settings-heading" hidden>
       <h2 id="settings-heading" class="sr-only">사이트 설정</h2>

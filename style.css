@@ -1087,6 +1087,18 @@ input {
   margin: 0;
   max-width: 60ch;
   color: var(--ink-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.apply-poster {
+  display: block;
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  margin-top: 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 
 /* ---------------------------------------------------------------- Responsive */

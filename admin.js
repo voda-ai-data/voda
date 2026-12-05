@@ -78,9 +78,19 @@
   const navRows = document.querySelector("#nav-rows");
   const categoryRows = document.querySelector("#category-rows");
   const settingsMessage = document.querySelector("#settings-message");
-  let mode = "content";   // "content" (Board/Projects/Activities) or "settings"
+  const applyPanel = document.querySelector("#apply-panel");
+  const applyForm = document.querySelector("#apply-form");
+  const applyButtonRows = document.querySelector("#apply-button-rows");
+  const applyPhotoInput = document.querySelector("#apply-photo-input");
+  const applyPhotoPreview = document.querySelector("#apply-photo-preview");
+  const applyMessage = document.querySelector("#apply-message");
+  let mode = "content";   // "content" (Board/Projects/Activities), "apply" or "settings"
   let draft = null;       // settings being edited
   let settingsDirty = false;
+  let applyDraft = null;  // Apply page being edited
+  let applyPhoto = null;  // {id, name, url} saved, {name, blob} new, or null
+  let applyPhotoURL = null;
+  let applyDirty = false;
 
   let busy = false;
   let ready = false;
@@ -179,7 +189,8 @@
       button.disabled = busy;
     });
 
-    for (const control of settingsForm.querySelectorAll("input, textarea, button")) {
+    for (const control of [...settingsForm.querySelectorAll("input, textarea, button"),
+      ...applyForm.querySelectorAll("input, textarea, button")]) {
       control.disabled = busy || control.dataset.unavailable === "true";
     }
 
@@ -374,9 +385,9 @@
 
   function updateTabDisplay() {
     tabButtons.forEach(button => {
-      const selected = mode === "settings"
-        ? button.dataset.tab === "settings"
-        : button.dataset.tab === currentTab;
+      const selected = mode === "content"
+        ? button.dataset.tab === currentTab
+        : button.dataset.tab === mode;
 
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
@@ -670,7 +681,7 @@
     fields.category.append(new Option(`${id} (삭제된 분류)`, id));
   }
 
-  function textInput(value, label, maxLength, onInput) {
+  function textInput(value, label, maxLength, onInput, onDirty = markSettingsDirty) {
     const input = document.createElement("input");
     input.type = "text";
     input.value = value;
@@ -678,7 +689,7 @@
     input.setAttribute("aria-label", label);
     input.addEventListener("input", () => {
       onInput(input.value);
-      markSettingsDirty();
+      onDirty();
     });
     return input;
   }
@@ -795,34 +806,238 @@
     return (match ? match[1] : text).trim();
   }
 
-  async function openSettings() {
-    if (busy || mode === "settings") return;
-    if (!canLeaveEditor()) return;
+  // Full-width panels that replace the list/editor layout.
+  const PANELS = {
+    settings: {
+      element: settingsPanel,
+      load: async () => loadDraft(await VodaAPI.request("/api/settings")),
+      message: (...args) => setSettingsMessage(...args)
+    },
+    apply: {
+      element: applyPanel,
+      load: async () => loadApply(await VodaAPI.applyPage()),
+      message: (...args) => setApplyMessage(...args)
+    }
+  };
+
+  function panelDirty() {
+    return settingsDirty || applyDirty;
+  }
+
+  function confirmLeavePanel() {
+    return !panelDirty() ||
+      window.confirm("저장하지 않은 변경사항이 있습니다. 저장하지 않고 이동할까요?");
+  }
+
+  function showPanel(name) {
+    contentLayout.hidden = name !== "content";
+    for (const [key, panel] of Object.entries(PANELS)) panel.element.hidden = key !== name;
+  }
+
+  async function openPanel(name) {
+    if (busy || mode === name) return;
+    if (mode === "content" ? !canLeaveEditor() : !confirmLeavePanel()) return;
     setBusy(true);
     try {
-      loadDraft(await VodaAPI.request("/api/settings"));
-      mode = "settings";
-      resetEditor();
-      contentLayout.hidden = true;
-      settingsPanel.hidden = false;
-      setSettingsMessage("");
+      await PANELS[name].load();
+      settingsDirty = false;
+      applyDirty = false;
+      if (mode === "content") resetEditor();
+      mode = name;
+      showPanel(name);
+      PANELS[name].message("");
       updateTabDisplay();
     } catch (error) {
-      setMessage(`설정을 불러오지 못했습니다: ${errorText(error)}`, true);
+      const report = mode === "content" ? setMessage : PANELS[mode].message;
+      report(`불러오지 못했습니다: ${errorText(error)}`, true);
     } finally {
       setBusy(false);
     }
   }
 
-  function leaveSettings(tab) {
-    if (settingsDirty && !window.confirm("저장하지 않은 설정이 있습니다. 저장하지 않고 이동할까요?")) return;
+  function leavePanel(tab) {
+    if (!confirmLeavePanel()) return;
     mode = "content";
     settingsDirty = false;
-    settingsPanel.hidden = true;
-    contentLayout.hidden = false;
+    applyDirty = false;
+    showPanel("content");
     if (tab === currentTab) updateTabDisplay();
     else switchTab(tab);
   }
+
+  /* ==================================================
+     11-2. Apply 페이지 (모집 상태, 안내 문구, 버튼, 포스터)
+  ================================================== */
+
+  function setApplyMessage(text, isError = false) {
+    applyMessage.textContent = text;
+    applyMessage.classList.toggle("error", isError);
+    applyMessage.setAttribute("role", isError ? "alert" : "status");
+  }
+
+  function markApplyDirty() {
+    if (applyDirty) return;
+    applyDirty = true;
+    setApplyMessage("변경사항이 있습니다. Apply 페이지 저장 버튼을 눌러주세요.");
+  }
+
+  function renderApplyButtons() {
+    applyButtonRows.replaceChildren();
+    applyDraft.buttons.forEach((button, index) => {
+      const name = button.label || `${index + 1}번 버튼`;
+      const li = makeElement("li", "settings-row");
+      const label = textInput(button.label, `${index + 1}번 버튼 이름`, 40, value => { button.label = value; }, markApplyDirty);
+      const href = textInput(button.href, `${index + 1}번 버튼 주소`, 2000, value => { button.href = value; }, markApplyDirty);
+      href.placeholder = "https://forms.gle/... 또는 /board";
+
+      const primary = document.createElement("label");
+      primary.className = "checkbox-field";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(button.primary);
+      checkbox.addEventListener("change", () => {
+        button.primary = checkbox.checked;
+        markApplyDirty();
+      });
+      primary.append(checkbox, "강조");
+
+      const actions = makeElement("div", "row-actions");
+      const move = direction => {
+        const target = index + direction;
+        [applyDraft.buttons[index], applyDraft.buttons[target]] = [applyDraft.buttons[target], applyDraft.buttons[index]];
+        markApplyDirty();
+        renderApplyButtons();
+      };
+      actions.append(
+        rowButton("↑", `${name} 위로`, () => move(-1), { unavailable: index === 0 }),
+        rowButton("↓", `${name} 아래로`, () => move(1), { unavailable: index === applyDraft.buttons.length - 1 }),
+        rowButton("삭제", `${name} 삭제`, () => {
+          applyDraft.buttons.splice(index, 1);
+          markApplyDirty();
+          renderApplyButtons();
+        }, { danger: true })
+      );
+      li.append(label, href, primary, actions);
+      applyButtonRows.append(li);
+    });
+    document.querySelector("#add-apply-button").dataset.unavailable = String(applyDraft.buttons.length >= 4);
+    updateControls();
+  }
+
+  function renderApplyPhoto() {
+    if (applyPhotoURL) URL.revokeObjectURL(applyPhotoURL);
+    applyPhotoURL = null;
+    applyPhotoPreview.replaceChildren();
+    if (!applyPhoto) return;
+    const card = makeElement("div", "image-card");
+    const img = document.createElement("img");
+    if (applyPhoto.blob) applyPhotoURL = URL.createObjectURL(applyPhoto.blob);
+    img.src = applyPhotoURL || applyPhoto.url;
+    img.alt = "Apply 페이지 안내 이미지";
+    const remove = makeElement("button", "", "이미지 빼기");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      applyPhoto = null;
+      markApplyDirty();
+      renderApplyPhoto();
+    });
+    const controls = makeElement("div", "image-controls");
+    controls.append(remove);
+    card.append(img, makeElement("p", "", applyPhoto.name || ""), controls);
+    applyPhotoPreview.append(card);
+    updateControls();
+  }
+
+  function loadApply(page) {
+    applyDraft = {
+      buttons: (page.buttons || []).map(button => ({ ...button })),
+      updatedAt: page.updatedAt
+    };
+    applyForm.elements.open.value = page.open ? "true" : "false";
+    applyForm.elements.status.value = page.status || "";
+    applyForm.elements.heading.value = page.heading || "";
+    applyForm.elements.pageBody.value = page.body || "";
+    applyPhoto = page.photo ? { ...page.photo } : null;
+    applyDirty = false;
+    renderApplyButtons();
+    renderApplyPhoto();
+  }
+
+  async function saveApply(event) {
+    event.preventDefault();
+    if (busy) return;
+    const body = {
+      open: applyForm.elements.open.value === "true",
+      status: applyForm.elements.status.value.trim(),
+      heading: applyForm.elements.heading.value.trim(),
+      body: applyForm.elements.pageBody.value.trim(),
+      buttons: applyDraft.buttons.map(({ label, href, primary }) => ({ label: label.trim(), href: href.trim(), primary: Boolean(primary) })),
+      updatedAt: applyDraft.updatedAt
+    };
+    if (!body.status || !body.heading) {
+      setApplyMessage("모집 상태 문구와 제목을 입력해주세요.", true);
+      return;
+    }
+    if (body.buttons.some(button => !button.label || !button.href)) {
+      setApplyMessage("버튼 이름과 주소를 모두 입력해주세요.", true);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (applyPhoto?.blob) applyPhoto = await VodaAPI.upload(applyPhoto.blob);
+      body.photo = applyPhoto ? { id: applyPhoto.id } : null;
+      loadApply(await VodaAPI.saveApplyPage(body));
+      setApplyMessage("저장했습니다. 방문자 화면에 바로 반영됩니다.");
+    } catch (error) {
+      const stale = error.status === 409;
+      setApplyMessage(
+        stale
+          ? "다른 곳에서 Apply 페이지가 먼저 바뀌었습니다. 이 페이지를 새로고침한 뒤 다시 수정해주세요."
+          : `저장하지 못했습니다. 입력 내용은 유지됩니다. ${errorText(error)}`,
+        true
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  document.querySelector("#add-apply-button").addEventListener("click", () => {
+    if (applyDraft.buttons.length >= 4) return;
+    applyDraft.buttons.push({ label: "", href: "", primary: applyDraft.buttons.length === 0 });
+    markApplyDirty();
+    renderApplyButtons();
+    applyButtonRows.lastElementChild?.querySelector("input")?.focus();
+  });
+
+  applyPhotoInput.addEventListener("change", () => {
+    const file = applyPhotoInput.files[0];
+    applyPhotoInput.value = "";
+    if (!file || busy) return;
+    if (!ALLOWED_PHOTO_TYPES.includes(file.type) || file.size > MAX_PHOTO_SIZE) {
+      setApplyMessage("JPG·PNG·WebP 형식의 10MB 이하 이미지를 선택해주세요.", true);
+      return;
+    }
+    applyPhoto = { name: file.name, blob: file };
+    markApplyDirty();
+    renderApplyPhoto();
+  });
+
+  // Switching the status radio also swaps the label while it is still one of the defaults.
+  for (const radio of applyForm.querySelectorAll("[name=open]")) {
+    radio.addEventListener("change", () => {
+      const status = applyForm.elements.status;
+      if (["모집 중", "모집 종료", ""].includes(status.value.trim())) {
+        status.value = radio.value === "true" ? "모집 중" : "모집 종료";
+      }
+    });
+  }
+  applyForm.addEventListener("input", event => {
+    if (event.target !== applyPhotoInput && !event.target.closest("#apply-button-rows")) markApplyDirty();
+  });
+  applyForm.addEventListener("change", event => {
+    if (event.target.name === "open") markApplyDirty();
+  });
+  applyForm.addEventListener("submit", saveApply);
 
   async function saveSettings(event) {
     event.preventDefault();
@@ -897,8 +1112,8 @@
   tabButtons.forEach(button => {
     button.addEventListener("click", () => {
       const tab = button.dataset.tab;
-      if (tab === "settings") openSettings();
-      else if (mode === "settings") leaveSettings(tab);
+      if (Object.hasOwn(PANELS, tab)) openPanel(tab);
+      else if (mode !== "content") leavePanel(tab);
       else switchTab(tab);
     });
   });
@@ -925,7 +1140,7 @@
 
   // 새로고침·탭 닫기·다른 페이지 이동 시 브라우저 기본 확인창
   window.addEventListener("beforeunload", event => {
-    if (!dirty && !busy && !settingsDirty) return;
+    if (!dirty && !busy && !panelDirty()) return;
 
     event.preventDefault();
     event.returnValue = "";
@@ -979,11 +1194,12 @@
   });
   logoutButton.addEventListener('click', async () => {
     if (busy || !canLeaveEditor()) return;
-    if (settingsDirty && !window.confirm('저장하지 않은 설정이 있습니다. 로그아웃할까요?')) return;
+    if (panelDirty() && !window.confirm('저장하지 않은 변경사항이 있습니다. 로그아웃할까요?')) return;
     try {
       await VodaAPI.request('/api/auth/logout', {method: 'POST'});
       dirty = false;
       settingsDirty = false;
+      applyDirty = false;
       location.reload();
     } catch (error) { setMessage(error.message, true); }
   });
