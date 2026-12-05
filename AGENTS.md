@@ -15,7 +15,7 @@ A club website for VODA (data-analysis student club). One process serves both th
 
 | Layer | Files |
 |---|---|
-| Backend | `server.py` (FastAPI + SQLite: schema migrations, auth, content, photos, static allowlist) |
+| Backend | `server.py` (FastAPI + SQLite: schema migrations, auth, content, photos, site settings, SEO page metadata, robots/sitemap, static allowlist) |
 | Entry points | `run.py` (local run + first admin), `manage.py` (admin CLI), `uvicorn server:app` (deploy) |
 | Starter content | `seed.py` + `seed/posts.json` (`manage.py seed`) |
 | Visitor UI | `index/about/activities/projects/board/apply.html`, `style.css`, `script.js` (layout, home, board), `content.js` (activities, projects), `api.js` (fetch client) |
@@ -51,6 +51,8 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Writes require the `X-Voda-Request: 1` header and the HttpOnly session cookie; authorization is checked on the server (`Depends(admin)`), never only by hiding buttons.
 - Concurrency: every update/delete carries `updatedAt`; mismatch returns 409. Keep this contract when adding endpoints.
 - Photos: re-encoded to metadata-free WebP by `encode_webp()`. Deleting a post or removing a photo deletes the photo row when no other post references it.
+- Site settings (nav menu, board categories, site description, search verification codes) live in the `settings` table and are edited at `/api/settings`. Board categories are not hard-coded: validate against `read_settings()`, and never hard-code menu items or category buttons in HTML.
+- Public pages are served by `render_page()`, which injects title/description/canonical/Open Graph tags into the `<title>` position. A new public page needs an entry in `PAGE_META` too.
 - Public files are an explicit allowlist (`PAGES`, `ASSETS`, `/images`, `/analysis`). Adding a root page or script means adding it there.
 - Request body caps live in `GuardMiddleware` (1 MB JSON, 10 MB + 64 KB upload) and in the Caddyfile (`max_size 11MB`); change both together.
 - Do not import `server` at module top level in CLI tools before argument parsing (importing it is cheap, but `init_db()` creates files).

@@ -221,3 +221,90 @@ def test_health_and_headers():
     assert page.headers['cache-control'] == 'no-cache' and page.headers['x-frame-options'] == 'SAMEORIGIN'
     assert client.get('/api/content/board').headers['cache-control'] == 'no-store'
     assert client.post('/api/content/board', json={}).headers['x-content-type-options'] == 'nosniff'
+
+
+def current_settings():
+    return new_client().get('/api/settings').json()
+
+
+def settings_body(settings, **changes):
+    body = {key: settings[key] for key in ('nav', 'categories', 'siteDescription', 'googleVerification', 'naverVerification', 'updatedAt')}
+    return {**body, **changes}
+
+
+def test_settings_defaults_auth_and_validation():
+    settings = current_settings()
+    assert [item['id'] for item in settings['nav']][:2] == ['home', 'about']
+    assert {c['id'] for c in settings['categories']} >= {'notice', 'activity', 'recruit'}
+    assert new_client().put('/api/settings', json=settings_body(settings), headers=HEADERS).status_code == 401
+    client = authenticated()
+    bad_link = settings_body(settings, nav=settings['nav'] + [{'id': 'x', 'label': 'x', 'href': 'javascript:alert(1)', 'visible': True}])
+    assert client.put('/api/settings', json=bad_link, headers=HEADERS).status_code == 422
+    duplicate = settings_body(settings, categories=settings['categories'] + [settings['categories'][0]])
+    assert client.put('/api/settings', json=duplicate, headers=HEADERS).status_code == 422
+    hidden = settings_body(settings, nav=[{**item, 'visible': False} for item in settings['nav']])
+    assert client.put('/api/settings', json=hidden, headers=HEADERS).status_code == 422
+    assert client.put('/api/settings', json=settings_body(settings, googleVerification='<meta>'), headers=HEADERS).status_code == 422
+
+
+def test_settings_save_conflict_and_category_in_use():
+    client = authenticated()
+    settings = current_settings()
+    nav = settings['nav'] + [{'id': 'menu-study', 'label': '스터디 게시판', 'href': '/board?category=study', 'visible': True}]
+    categories = settings['categories'] + [{'id': 'study', 'label': '스터디'}]
+    saved = client.put('/api/settings', json=settings_body(settings, nav=nav, categories=categories), headers=HEADERS)
+    assert saved.status_code == 200, saved.text
+    saved = saved.json()
+    assert saved['nav'][-1]['label'] == '스터디 게시판' and saved['updatedAt'] > settings['updatedAt']
+    assert client.put('/api/settings', json=settings_body(settings), headers=HEADERS).status_code == 409
+    post = client.post('/api/content/board', json={'title': '스터디 글', 'content': 'x', 'category': 'study'}, headers=HEADERS)
+    assert post.status_code == 201
+    assert client.post('/api/content/board', json={'title': 'x', 'content': 'x', 'category': 'nope'}, headers=HEADERS).status_code == 422
+    removed = settings_body(saved, categories=[c for c in saved['categories'] if c['id'] != 'study'])
+    response = client.put('/api/settings', json=removed, headers=HEADERS)
+    assert response.status_code == 409 and '스터디' in response.json()['detail']
+    post = post.json()
+    assert client.delete('/api/content/board/' + post['id'], params={'updatedAt': post['updatedAt']}, headers=HEADERS).status_code == 200
+    assert client.put('/api/settings', json=removed, headers=HEADERS).status_code == 200
+
+
+def test_board_posts_accept_photos():
+    client = authenticated()
+    first, second = upload(client, 'red'), upload(client, 'blue')
+    value = {'title': '사진 공지', 'content': '본문', 'category': 'notice', 'photos': [{'id': second}, {'id': first}]}
+    post = client.post('/api/content/board', json=value, headers=HEADERS)
+    assert post.status_code == 201, post.text
+    post = post.json()
+    assert [p['id'] for p in post['photos']] == [second, first]
+    assert new_client().get('/api/content/board/' + post['id']).json()['photos'][0]['url'] == '/media/' + second
+    with db() as conn:
+        server.purge_orphan_photos(conn, older_than=-1)
+    assert photo_exists(first) and photo_exists(second)  # attached board photos are not orphans
+    post = client.put('/api/content/board/' + post['id'], json={**value, 'photos': [{'id': second}], 'updatedAt': post['updatedAt']}, headers=HEADERS).json()
+    assert not photo_exists(first)
+    assert client.delete('/api/content/board/' + post['id'], params={'updatedAt': post['updatedAt']}, headers=HEADERS).status_code == 200
+    assert not photo_exists(second)
+    too_many = {**value, 'photos': [{'id': f'p{n}'} for n in range(21)]}
+    assert client.post('/api/content/board', json=too_many, headers=HEADERS).status_code == 422
+
+
+def test_search_engine_files_and_page_metadata():
+    client = authenticated()
+    settings = current_settings()
+    assert client.put('/api/settings', json=settings_body(settings, googleVerification='abc-DEF_123',
+                                                          siteDescription='검색 설명 <b>테스트</b>'), headers=HEADERS).status_code == 200
+    public = new_client()
+    robots = public.get('/robots.txt')
+    assert robots.status_code == 200 and 'Disallow: /admin' in robots.text and 'Sitemap: http://testserver/sitemap.xml' in robots.text
+    post = client.post('/api/content/board', json={'title': '검색 노출 "글"', 'content': '첫 줄\n둘째 줄', 'category': 'notice'}, headers=HEADERS).json()
+    sitemap = public.get('/sitemap.xml')
+    assert sitemap.headers['content-type'].startswith('application/xml')
+    assert '<loc>http://testserver/about</loc>' in sitemap.text and f'/board?id={post["id"]}' in sitemap.text
+    home = public.get('/').text
+    assert '<meta name="google-site-verification" content="abc-DEF_123">' in home
+    assert '검색 설명 &lt;b&gt;테스트&lt;/b&gt;' in home and '<link rel="canonical" href="http://testserver/">' in home
+    assert 'application/ld+json' in home and home.count('<title>') == 1
+    detail = public.get('/board', params={'id': post['id']}).text
+    assert '<title>검색 노출 &quot;글&quot; | VODA 게시판</title>' in detail and 'content="첫 줄 둘째 줄"' in detail
+    assert 'noindex' in public.get('/admin').text and 'canonical' not in public.get('/admin').text
+    assert public.get('/favicon.ico').status_code == 200

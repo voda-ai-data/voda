@@ -6,7 +6,7 @@
 Python(FastAPI) + SQLite + HTML/CSS/JavaScript로 만들었고, **누구나 자기 컴퓨터에서 내려받아 바로 열 수 있습니다.**
 GitHub 계정은 필요 없습니다.
 
-**[⬇ 소스 ZIP 다운로드](https://github.com/aigtrtr2222/VODA/archive/refs/heads/main.zip)**
+**[⬇ 소스 ZIP 다운로드](https://github.com/voda-ai-data/voda/archive/refs/heads/main.zip)**
 
 ---
 
@@ -32,7 +32,7 @@ Windows는 설치 첫 화면에서 **"Add python.exe to PATH"를 꼭 체크**하
 ### macOS / Linux
 
 ```bash
-git clone https://github.com/aigtrtr2222/VODA.git
+git clone https://github.com/voda-ai-data/voda.git
 cd VODA
 bash start.sh
 ```
@@ -157,7 +157,7 @@ getent hosts myclub.duckdns.org    # 또는 nslookup myclub.duckdns.org
 sudo apt update
 sudo apt install -y git python3-venv python3-pip caddy
 cd ~
-git clone https://github.com/aigtrtr2222/VODA.git
+git clone https://github.com/voda-ai-data/voda.git
 cd ~/VODA
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
@@ -221,6 +221,16 @@ sudo systemctl status voda caddy --no-pager
 브라우저에서 `https://myclub.duckdns.org` 와 `https://myclub.duckdns.org/admin` 을 열어 확인합니다.
 인증서 발급에 1~2분 걸릴 수 있습니다.
 
+### 7-6-1. Google·네이버 검색에 등록하기
+
+1. [Google Search Console](https://search.google.com/search-console)에서 **URL 접두어** 방식으로 `https://도메인/`을 추가하고, 확인 방법 중 **HTML 태그**를 고릅니다.
+2. 보이는 `<meta name="google-site-verification" ...>` 태그를 통째로 복사해 `/admin` > **메뉴·게시판·검색 설정** > Google 확인 코드 칸에 붙여넣고 저장한 뒤, Search Console에서 **확인**을 누릅니다.
+   (도메인 전체를 등록하려면 **도메인** 방식을 고르고 안내된 TXT 레코드를 DNS(가비아 등)에 추가해도 됩니다.)
+3. Search Console > **Sitemaps**에 `sitemap.xml`을 제출합니다.
+4. 네이버는 [서치어드바이저](https://searchadvisor.naver.com)에서 같은 방식(HTML 태그 → 네이버 확인 코드 칸)으로 등록하고 사이트맵을 제출합니다.
+
+검색 결과에 실제로 나타나기까지는 며칠에서 몇 주가 걸릴 수 있습니다.
+
 ### 7-7. 코드 업데이트
 
 ```bash
@@ -250,7 +260,7 @@ curl -fsS http://127.0.0.1:8000/api/health
 
 에이전트는 저장소의 `AGENTS.md`를 자동으로 읽습니다. 예시 요청:
 
-> https://github.com/aigtrtr2222/VODA 의 README 7장을 따라 이 서버에 VODA를 배포해줘. 도메인은 `myclub.duckdns.org`.
+> https://github.com/voda-ai-data/voda 의 README 7장을 따라 이 서버에 VODA를 배포해줘. 도메인은 `myclub.duckdns.org`.
 
 에이전트가 지켜야 할 규칙:
 
@@ -268,7 +278,9 @@ curl -fsS http://127.0.0.1:8000/api/health
 
 ### 기능 요약
 
-- **Board**: 공지/활동/모집 분류, 등록·수정·삭제, 고정 공지(2개), 제목 검색, 6개씩 페이지 이동
+- **Board**: 관리자가 정하는 분류(기본 공지/활동/모집), 등록·수정·삭제, 글마다 사진 최대 20장 첨부, 고정 공지(2개), 제목 검색, 6개씩 페이지 이동
+- **사이트 설정** (관리자 > 메뉴·게시판·검색 설정): 상단 메뉴 이름·순서·표시 여부·외부/내부 링크 추가, 게시판 분류(탭) 추가·이름 변경·순서 변경·삭제(글이 남은 분류는 삭제 불가), 특정 분류 게시판을 상단 메뉴로 추가, 사이트 설명과 Google·네이버 사이트 확인 코드
+- **검색 노출**: 페이지마다 제목·설명·canonical·Open Graph 태그를 서버에서 넣고, 게시글 주소(`/board?id=...`)는 글 제목·본문 요약으로 표시. `/robots.txt`, `/sitemap.xml`(게시글 포함) 자동 생성, 홈에 Organization 구조화 데이터
 - **Home**: Board 최신 글과 Activities를 합쳐 6개
 - **Activities**: 제목·설명·사진 최대 20장, 관리자에서 사진 순서 변경
 - **Projects**: 제목·설명·분류·대표 사진 1장·링크(외부 http(s) 주소 또는 `/analysis/` 같은 사이트 내부 경로) + 관계망/미니게임 탭
@@ -312,6 +324,7 @@ curl -fsS http://127.0.0.1:8000/api/health
 | `VODA_PORT` | `8000` | 포트 |
 | `VODA_DATA_DIR` | `./data` | DB 저장 폴더 |
 | `VODA_HTTPS` | `0` | `1`이면 Secure 쿠키와 HSTS (HTTPS 배포 시) |
+| `VODA_SITE_URL` | 요청 주소 | 검색엔진용 대표 주소 (예: `https://voda.ai.kr`). `deploy/enable-server.sh`가 도메인으로 설정 |
 | `VODA_SKIP_CADDY` | `0` | `deploy/enable-server.sh` 전용: `1`이면 Caddy 설정을 건드리지 않음 |
 | `VODA_REPLACE_CADDY` | `0` | `deploy/enable-server.sh` 전용: `1`이면 다른 사이트가 있어도 Caddyfile 교체 |
 
@@ -333,6 +346,9 @@ curl -fsS http://127.0.0.1:8000/api/health
 | POST | `/api/photos` | 사진 업로드 (multipart `file`) |
 | GET | `/media/{id}` | 사진 조회 (WebP) |
 | GET | `/api/health` | 상태 확인 (DB를 읽을 수 없으면 503) |
+| GET | `/api/settings` | 상단 메뉴, 게시판 분류, 사이트 설명, 확인 코드 |
+| PUT | `/api/settings` | 설정 저장 (관리자, 현재 `updatedAt` 필요, 충돌·사용 중인 분류 삭제 시 409) |
+| GET | `/robots.txt`, `/sitemap.xml` | 검색엔진용 파일 |
 
 `kind`: `board`, `activities`, `projects`
 

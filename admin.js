@@ -55,7 +55,7 @@
     { id: "pinned-field", tabs: ["board"] },
     { id: "project-category-field", tabs: ["projects"] },
     { id: "link-field", tabs: ["projects"] },
-    { id: "image-field", tabs: ["projects", "activities"] }
+    { id: "image-field", tabs: ["board", "projects", "activities"] }
   ];
 
   let currentTab = "board";
@@ -65,6 +65,22 @@
 
   let previewURLs = [];
 
+
+  const BUILTIN_NAV = new Set(["home", "about", "activities", "projects", "board", "apply"]);
+  const DEFAULT_CATEGORIES = [
+    { id: "notice", label: "공지" },
+    { id: "activity", label: "활동" },
+    { id: "recruit", label: "모집" }
+  ];
+  const settingsPanel = document.querySelector("#settings-panel");
+  const contentLayout = document.querySelector(".admin-layout");
+  const settingsForm = document.querySelector("#settings-form");
+  const navRows = document.querySelector("#nav-rows");
+  const categoryRows = document.querySelector("#category-rows");
+  const settingsMessage = document.querySelector("#settings-message");
+  let mode = "content";   // "content" (Board/Projects/Activities) or "settings"
+  let draft = null;       // settings being edited
+  let settingsDirty = false;
 
   let busy = false;
   let ready = false;
@@ -162,6 +178,10 @@
     tabButtons.forEach(button => {
       button.disabled = busy;
     });
+
+    for (const control of settingsForm.querySelectorAll("input, textarea, button")) {
+      control.disabled = busy || control.dataset.unavailable === "true";
+    }
 
     form.setAttribute("aria-busy", String(busy));
     list.setAttribute("aria-busy", String(busy));
@@ -325,7 +345,8 @@
       ? item.content || ""
       : item.description || "";
 
-    fields.category.value = item.category || "notice";
+    ensureCategoryOption(item.category);
+    fields.category.value = item.category || fields.category.options[0]?.value || "";
     fields.pinned.checked = Boolean(item.pinned);
     fields.projectCategory.value = item.projectCategory || "";
     fields.link.value = item.link || "";
@@ -353,7 +374,9 @@
 
   function updateTabDisplay() {
     tabButtons.forEach(button => {
-      const selected = button.dataset.tab === currentTab;
+      const selected = mode === "settings"
+        ? button.dataset.tab === "settings"
+        : button.dataset.tab === currentTab;
 
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
@@ -364,12 +387,15 @@
     document.querySelector("#body-label").textContent =
       currentTab === "board" ? "본문" : "설명";
 
-    imageInput.multiple = currentTab === "activities";
+    imageInput.multiple = currentTab !== "projects";
+
+    document.querySelector("#image-label").textContent =
+      currentTab === "board" ? "사진 첨부 (선택)" : "사진 선택";
 
     document.querySelector("#image-help").textContent =
       currentTab === "projects"
         ? "대표 이미지 한 장을 선택하세요. 사진 한 장당 최대 10MB·4천만 화소입니다."
-        : "사진을 여러 장 선택할 수 있습니다. 화살표로 순서를 바꾸세요. 사진 한 장당 최대 10MB·4천만 화소입니다.";
+        : "사진을 최대 20장까지 선택할 수 있습니다. 화살표로 순서를 바꾸세요. 사진 한 장당 최대 10MB·4천만 화소입니다.";
 
     updateControls();
   }
@@ -407,7 +433,7 @@
   ================================================== */
 
   function handlePhotoSelection() {
-    if (busy || !ready || currentTab === "board") return;
+    if (busy || !ready) return;
 
     const files = [...imageInput.files];
     imageInput.value = "";
@@ -427,8 +453,8 @@
       return;
     }
 
-    if (currentTab === 'activities' && photos.length + files.length > 20) {
-      setMessage('활동 사진은 최대 20장까지 등록할 수 있습니다.', true);
+    if (currentTab !== "projects" && photos.length + files.length > 20) {
+      setMessage("사진은 한 글에 최대 20장까지 등록할 수 있습니다.", true);
       return;
     }
     const selectedPhotos = files.map(file => ({
@@ -499,6 +525,8 @@
       updatedAt: existing?.updatedAt ?? now.getTime()
     };
 
+    item.photos = photos.map(photo => ({ ...photo }));
+
     if (currentTab === "board") {
       item.content = body;
       item.category = fields.category.value;
@@ -506,7 +534,6 @@
       item.date = existing?.date || dateLabel(now);
     } else {
       item.description = body;
-      item.photos = photos.map(photo => ({ ...photo }));
 
       if (currentTab === "projects") {
         item.projectCategory = fields.projectCategory.value.trim();
@@ -537,7 +564,7 @@
       for (let index = 0; index < photos.length; index++) {
         if (photos[index].blob) photos[index] = await VodaAPI.upload(photos[index].blob);
       }
-      if (currentTab !== 'board') item.photos = photos.map(photo => ({ ...photo }));
+      item.photos = photos.map(photo => ({ ...photo }));
       item = await VodaAPI.save(currentTab, item, Boolean(selectedId));
       const nextItems = [...items.filter(saved => saved.id !== item.id), item];
 
@@ -611,12 +638,268 @@
   }
 
   /* ==================================================
+     11-1. 사이트 설정: 상단 메뉴, 게시판 분류(탭), 검색 노출
+  ================================================== */
+
+  function setSettingsMessage(text, isError = false) {
+    settingsMessage.textContent = text;
+    settingsMessage.classList.toggle("error", isError);
+    settingsMessage.setAttribute("role", isError ? "alert" : "status");
+  }
+
+  function markSettingsDirty() {
+    if (settingsDirty) return;
+    settingsDirty = true;
+    setSettingsMessage("변경사항이 있습니다. 설정 저장 버튼을 눌러주세요.");
+  }
+
+  function newId(prefix) {
+    return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function fillCategorySelect(categories) {
+    const select = fields.category;
+    const current = select.value;
+    select.replaceChildren(...categories.map(category => new Option(category.label, category.id)));
+    if (categories.some(category => category.id === current)) select.value = current;
+  }
+
+  // A post may still carry a category that no longer exists; keep it selectable so it is not silently changed.
+  function ensureCategoryOption(id) {
+    if (!id || [...fields.category.options].some(option => option.value === id)) return;
+    fields.category.append(new Option(`${id} (삭제된 분류)`, id));
+  }
+
+  function textInput(value, label, maxLength, onInput) {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = value;
+    input.maxLength = maxLength;
+    input.setAttribute("aria-label", label);
+    input.addEventListener("input", () => {
+      onInput(input.value);
+      markSettingsDirty();
+    });
+    return input;
+  }
+
+  function rowButton(text, label, onClick, { unavailable = false, danger = false } = {}) {
+    const button = makeElement("button", danger ? "danger" : "", text);
+    button.type = "button";
+    button.setAttribute("aria-label", label);
+    button.dataset.unavailable = String(unavailable);
+    button.disabled = busy || unavailable;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function moveEntry(entries, index, direction) {
+    const target = index + direction;
+    if (target < 0 || target >= entries.length) return;
+    [entries[index], entries[target]] = [entries[target], entries[index]];
+    markSettingsDirty();
+    renderSettings();
+  }
+
+  function renderSettings() {
+    navRows.replaceChildren();
+    draft.nav.forEach((item, index) => {
+      const builtin = BUILTIN_NAV.has(item.id);
+      const name = item.label || `${index + 1}번 메뉴`;
+      const li = makeElement("li", "settings-row");
+      const label = textInput(item.label, `${index + 1}번 메뉴 이름`, 30, value => { item.label = value; });
+      const href = textInput(item.href, `${index + 1}번 메뉴 주소`, 2000, value => { item.href = value; });
+      if (builtin) {
+        href.readOnly = true;
+        href.title = "기본 페이지 주소는 바꿀 수 없습니다.";
+      }
+
+      const visible = document.createElement("label");
+      visible.className = "checkbox-field";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = item.visible !== false;
+      checkbox.addEventListener("change", () => {
+        item.visible = checkbox.checked;
+        markSettingsDirty();
+      });
+      visible.append(checkbox, "표시");
+
+      const actions = makeElement("div", "row-actions");
+      actions.append(
+        rowButton("↑", `${name} 위로`, () => moveEntry(draft.nav, index, -1), { unavailable: index === 0 }),
+        rowButton("↓", `${name} 아래로`, () => moveEntry(draft.nav, index, 1), { unavailable: index === draft.nav.length - 1 }),
+        rowButton("삭제", `${name} 삭제`, () => {
+          draft.nav.splice(index, 1);
+          markSettingsDirty();
+          renderSettings();
+        }, { unavailable: builtin, danger: true })
+      );
+      li.append(label, href, visible, actions);
+      navRows.append(li);
+    });
+
+    categoryRows.replaceChildren();
+    draft.categories.forEach((category, index) => {
+      const name = category.label || `${index + 1}번 분류`;
+      const li = makeElement("li", "settings-row category-row");
+      const label = textInput(category.label, `${index + 1}번 분류 이름`, 20, value => { category.label = value; });
+      const id = makeElement("span", "row-id", `ID: ${category.id}`);
+      const href = `/board?category=${category.id}`;
+      const actions = makeElement("div", "row-actions");
+      actions.append(
+        rowButton("↑", `${name} 위로`, () => moveEntry(draft.categories, index, -1), { unavailable: index === 0 }),
+        rowButton("↓", `${name} 아래로`, () => moveEntry(draft.categories, index, 1), { unavailable: index === draft.categories.length - 1 }),
+        rowButton("메뉴에 추가", `${name} 게시판을 상단 메뉴에 추가`, () => {
+          if (draft.nav.length >= 15) {
+            setSettingsMessage("상단 메뉴는 최대 15개까지 만들 수 있습니다.", true);
+            return;
+          }
+          draft.nav.push({ id: newId("menu"), label: category.label || "게시판", href, visible: true });
+          markSettingsDirty();
+          renderSettings();
+        }, { unavailable: draft.nav.some(item => item.href === href) }),
+        rowButton("삭제", `${name} 삭제`, () => {
+          if (draft.categories.length <= 1) {
+            setSettingsMessage("게시판 분류는 하나 이상 있어야 합니다.", true);
+            return;
+          }
+          draft.categories.splice(index, 1);
+          markSettingsDirty();
+          renderSettings();
+        }, { danger: true })
+      );
+      li.append(label, id, actions);
+      categoryRows.append(li);
+    });
+  }
+
+  function loadDraft(value) {
+    draft = {
+      nav: value.nav.map(item => ({ ...item })),
+      categories: value.categories.map(category => ({ ...category })),
+      updatedAt: value.updatedAt
+    };
+    settingsForm.elements.siteDescription.value = value.siteDescription || "";
+    settingsForm.elements.googleVerification.value = value.googleVerification || "";
+    settingsForm.elements.naverVerification.value = value.naverVerification || "";
+    document.querySelector("#sitemap-url").textContent = `${location.origin}/sitemap.xml`;
+    settingsDirty = false;
+    renderSettings();
+  }
+
+  // Search Console shows a whole <meta> tag; accept it as pasted and keep only the content value.
+  function verificationCode(raw) {
+    const text = raw.trim();
+    const match = text.match(/content\s*=\s*["']([^"']*)["']/i);
+    return (match ? match[1] : text).trim();
+  }
+
+  async function openSettings() {
+    if (busy || mode === "settings") return;
+    if (!canLeaveEditor()) return;
+    setBusy(true);
+    try {
+      loadDraft(await VodaAPI.request("/api/settings"));
+      mode = "settings";
+      resetEditor();
+      contentLayout.hidden = true;
+      settingsPanel.hidden = false;
+      setSettingsMessage("");
+      updateTabDisplay();
+    } catch (error) {
+      setMessage(`설정을 불러오지 못했습니다: ${errorText(error)}`, true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function leaveSettings(tab) {
+    if (settingsDirty && !window.confirm("저장하지 않은 설정이 있습니다. 저장하지 않고 이동할까요?")) return;
+    mode = "content";
+    settingsDirty = false;
+    settingsPanel.hidden = true;
+    contentLayout.hidden = false;
+    if (tab === currentTab) updateTabDisplay();
+    else switchTab(tab);
+  }
+
+  async function saveSettings(event) {
+    event.preventDefault();
+    if (busy) return;
+    const body = {
+      nav: draft.nav.map(({ id, label, href, visible }) => ({ id, label: label.trim(), href: href.trim(), visible: visible !== false })),
+      categories: draft.categories.map(({ id, label }) => ({ id, label: label.trim() })),
+      siteDescription: settingsForm.elements.siteDescription.value.trim(),
+      googleVerification: verificationCode(settingsForm.elements.googleVerification.value),
+      naverVerification: verificationCode(settingsForm.elements.naverVerification.value),
+      updatedAt: draft.updatedAt
+    };
+    if (body.nav.some(item => !item.label || !item.href) || body.categories.some(category => !category.label)) {
+      setSettingsMessage("메뉴 이름·주소와 분류 이름을 모두 입력해주세요.", true);
+      return;
+    }
+    if (!body.nav.some(item => item.visible)) {
+      setSettingsMessage("상단 메뉴를 하나 이상 표시해주세요.", true);
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = await VodaAPI.saveSettings(body);
+      loadDraft(saved);
+      fillCategorySelect(saved.categories);
+      setSettingsMessage("설정을 저장했습니다. 방문자 화면을 새로고침하면 반영됩니다.");
+    } catch (error) {
+      const stale = error.status === 409 && error.message.includes("먼저 수정");
+      setSettingsMessage(
+        stale
+          ? "다른 곳에서 설정이 먼저 바뀌었습니다. 이 페이지를 새로고침한 뒤 다시 수정해주세요."
+          : `저장하지 못했습니다. 입력 내용은 유지됩니다. ${errorText(error)}`,
+        true
+      );
+    } finally {
+      setBusy(false);
+      renderSettings();
+    }
+  }
+
+  document.querySelector("#add-nav-button").addEventListener("click", () => {
+    if (draft.nav.length >= 15) {
+      setSettingsMessage("상단 메뉴는 최대 15개까지 만들 수 있습니다.", true);
+      return;
+    }
+    draft.nav.push({ id: newId("menu"), label: "새 메뉴", href: "/", visible: true });
+    markSettingsDirty();
+    renderSettings();
+    navRows.lastElementChild?.querySelector("input")?.focus();
+  });
+
+  document.querySelector("#add-category-button").addEventListener("click", () => {
+    if (draft.categories.length >= 20) {
+      setSettingsMessage("게시판 분류는 최대 20개까지 만들 수 있습니다.", true);
+      return;
+    }
+    draft.categories.push({ id: newId("cat"), label: "새 분류" });
+    markSettingsDirty();
+    renderSettings();
+    categoryRows.lastElementChild?.querySelector("input")?.focus();
+  });
+
+  for (const name of ["siteDescription", "googleVerification", "naverVerification"]) {
+    settingsForm.elements[name].addEventListener("input", markSettingsDirty);
+  }
+  settingsForm.addEventListener("submit", saveSettings);
+
+  /* ==================================================
      12. 이벤트 연결과 초기 실행
   ================================================== */
 
   tabButtons.forEach(button => {
     button.addEventListener("click", () => {
-      switchTab(button.dataset.tab);
+      const tab = button.dataset.tab;
+      if (tab === "settings") openSettings();
+      else if (mode === "settings") leaveSettings(tab);
+      else switchTab(tab);
     });
   });
 
@@ -642,7 +925,7 @@
 
   // 새로고침·탭 닫기·다른 페이지 이동 시 브라우저 기본 확인창
   window.addEventListener("beforeunload", event => {
-    if (!dirty && !busy) return;
+    if (!dirty && !busy && !settingsDirty) return;
 
     event.preventDefault();
     event.returnValue = "";
@@ -670,6 +953,11 @@
     loginPanel.hidden = true;
     workspace.hidden = false;
     logoutButton.hidden = false;
+    try {
+      fillCategorySelect((await VodaAPI.request('/api/settings')).categories);
+    } catch {
+      fillCategorySelect(DEFAULT_CATEGORIES);
+    }
     updateTabDisplay();
     await switchTab(currentTab);
   }
@@ -691,9 +979,11 @@
   });
   logoutButton.addEventListener('click', async () => {
     if (busy || !canLeaveEditor()) return;
+    if (settingsDirty && !window.confirm('저장하지 않은 설정이 있습니다. 로그아웃할까요?')) return;
     try {
       await VodaAPI.request('/api/auth/logout', {method: 'POST'});
       dirty = false;
+      settingsDirty = false;
       location.reload();
     } catch (error) { setMessage(error.message, true); }
   });

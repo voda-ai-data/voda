@@ -2,20 +2,42 @@
 (() => {
   "use strict";
 
-  const NAV_ITEMS = [
-    { id: "home", label: "Home", href: "/" },
-    { id: "about", label: "About", href: "/about" },
-    { id: "activities", label: "Activities", href: "/activities" },
-    { id: "projects", label: "Projects", href: "/projects" },
-    { id: "board", label: "Board", href: "/board" },
-    { id: "apply", label: "Apply", href: "/apply" }
-  ];
-
-  const CATEGORY_LABELS = {
-    notice: "공지",
-    activity: "활동",
-    recruit: "모집"
+  // Fallbacks used only when /api/settings cannot be reached; admins edit the live values.
+  const DEFAULT_SETTINGS = {
+    nav: [
+      { id: "home", label: "Home", href: "/", visible: true },
+      { id: "about", label: "About", href: "/about", visible: true },
+      { id: "activities", label: "Activities", href: "/activities", visible: true },
+      { id: "projects", label: "Projects", href: "/projects", visible: true },
+      { id: "board", label: "Board", href: "/board", visible: true },
+      { id: "apply", label: "Apply", href: "/apply", visible: true }
+    ],
+    categories: [
+      { id: "notice", label: "공지" },
+      { id: "activity", label: "활동" },
+      { id: "recruit", label: "모집" }
+    ]
   };
+
+  let categoryLabels = Object.fromEntries(DEFAULT_SETTINGS.categories.map(c => [c.id, c.label]));
+  let siteSettingsPromise = null;
+
+  function loadSiteSettings() {
+    if (!siteSettingsPromise) {
+      siteSettingsPromise = window.VodaAPI.settings()
+        .catch(() => DEFAULT_SETTINGS)
+        .then(settings => {
+          const categories = Array.isArray(settings.categories) && settings.categories.length
+            ? settings.categories : DEFAULT_SETTINGS.categories;
+          categoryLabels = Object.fromEntries(categories.map(c => [c.id, c.label]));
+          return {
+            nav: Array.isArray(settings.nav) && settings.nav.length ? settings.nav : DEFAULT_SETTINGS.nav,
+            categories
+          };
+        });
+    }
+    return siteSettingsPromise;
+  }
 
   const INSTAGRAM_URL = "https://www.instagram.com/voda_data_ai";
   const BOARD_PAGE_SIZE = 6;
@@ -72,7 +94,30 @@
   }
 
   function categoryLabel(category) {
-    return CATEGORY_LABELS[category] || "공지";
+    if (Object.hasOwn(categoryLabels, category)) return categoryLabels[category];
+    return category === "activity" ? "활동" : "기타";
+  }
+
+  // Category filter buttons rendered from the admin-managed list. "전체" always comes first.
+  function renderCategoryButtons(group, categories, dataKey) {
+    clear(group);
+    const entries = [{ id: "all", label: "전체" }, ...categories];
+    for (const category of entries) {
+      group.append(el("button", {
+        type: "button",
+        className: "filter-btn",
+        "aria-pressed": "false",
+        dataset: { [dataKey]: category.id },
+        text: category.label
+      }));
+    }
+    return Array.from(group.querySelectorAll("button"));
+  }
+
+  function photoCountBadge(post) {
+    const count = Array.isArray(post.photos) ? post.photos.length : 0;
+    if (!count) return null;
+    return el("span", { className: "feed-photo", text: `사진 ${count}` });
   }
 
   function renderState(container, { type, message, onRetry }) {
@@ -101,7 +146,7 @@
       !event.altKey;
   }
 
-  window.VodaUI = { el, clear, formatDate, categoryLabel, renderState, isPlainClick };
+  window.VodaUI = { el, clear, formatDate, categoryLabel, renderState, isPlainClick, loadSiteSettings };
 
   /* ---------------------------------------------------------------- Shell */
 
@@ -138,14 +183,29 @@
       "aria-label": "주 메뉴"
     });
 
-    for (const item of NAV_ITEMS) {
-      const attrs = {
-        href: item.href,
-        className: "nav-link",
-        text: item.label
-      };
-      if (item.id === active) attrs["aria-current"] = "page";
-      nav.append(el("a", attrs));
+    function isExternal(href) {
+      try {
+        return new URL(href, window.location.origin).origin !== window.location.origin;
+      } catch {
+        return false;
+      }
+    }
+
+    function renderNav(items) {
+      clear(nav);
+      const visible = items.filter(item => item.visible !== false);
+      const here = window.location.pathname.replace(/\/+$/, "") + window.location.search;
+      // A menu item whose full address matches this page wins; otherwise match by page id.
+      const exact = visible.find(item => !isExternal(item.href) && item.href.replace(/\/+$/, "") === here && here !== "");
+      for (const item of visible) {
+        const attrs = { href: item.href, className: "nav-link", text: item.label };
+        if (isExternal(item.href)) {
+          attrs.target = "_blank";
+          attrs.rel = "noopener noreferrer";
+        }
+        if (exact ? item === exact : item.id === active) attrs["aria-current"] = "page";
+        nav.append(el("a", attrs));
+      }
     }
 
     const menuBtn = el("button", {
@@ -182,6 +242,7 @@
     });
 
     header.append(el("div", { className: "container header-inner" }, brandLink, menuBtn, nav));
+    loadSiteSettings().then(settings => renderNav(settings.nav));
   }
 
   function mountFooter() {
@@ -239,15 +300,15 @@
     const listContainer = document.getElementById("home-posts");
     if (!section || !listContainer) return;
 
-    const filterButtons = Array.from(section.querySelectorAll("[data-category]"));
+    const filterGroup = section.querySelector(".filter-group");
+    let filterButtons = [];
     const moreLink = section.querySelector(".home-more");
 
-    const MORE_TARGETS = {
-      all: { href: "/board", label: "더보기" },
-      notice: { href: "/board?category=notice", label: "공지 더보기" },
-      activity: { href: "/activities", label: "활동 더보기" },
-      recruit: { href: "/board?category=recruit", label: "모집 더보기" }
-    };
+    function moreTarget(category) {
+      if (category === "all") return { href: "/board", label: "더보기" };
+      if (category === "activity") return { href: "/activities", label: `${categoryLabel(category)} 더보기` };
+      return { href: `/board?category=${encodeURIComponent(category)}`, label: `${categoryLabel(category)} 더보기` };
+    }
 
     let currentCategory = "all";
     let combinedItems = [];
@@ -260,7 +321,7 @@
         btn.classList.toggle("is-active", active);
       }
       if (moreLink) {
-        const target = MORE_TARGETS[currentCategory] || MORE_TARGETS.all;
+        const target = moreTarget(currentCategory);
         moreLink.setAttribute("href", target.href);
         moreLink.textContent = target.label;
       }
@@ -286,7 +347,7 @@
         const tagClass = item.pinned ? "tag tag-accent" : "tag";
         const link = el("a", { href: item.href, className: "feed-link" },
           el("span", { className: tagClass, text: categoryLabel(item.category) }),
-          el("span", { className: "feed-title", text: item.title }),
+          el("span", { className: "feed-title" }, item.title, photoCountBadge(item)),
           el("span", { className: "feed-date", text: item.date })
         );
         ul.append(el("li", { className: "feed-item" }, link));
@@ -299,7 +360,8 @@
       try {
         const [boardPosts, activities] = await Promise.all([
           window.VodaAPI.list("board"),
-          window.VodaAPI.list("activities")
+          window.VodaAPI.list("activities"),
+          loadSiteSettings()
         ]);
         const normalizedBoard = (boardPosts || []).map(post => ({
           id: post.id,
@@ -307,6 +369,7 @@
           category: post.category || "notice",
           pinned: Boolean(post.pinned),
           title: post.title || "",
+          photos: post.photos || [],
           date: post.date || formatDate(post.createdAt),
           createdAt: Number(post.createdAt || 0),
           href: `/board?id=${encodeURIComponent(post.id)}`
@@ -336,15 +399,19 @@
       }
     }
 
-    for (const btn of filterButtons) {
-      btn.addEventListener("click", () => {
-        currentCategory = btn.dataset.category || "all";
-        updateControls();
-        if (loaded) renderList();
-      });
+    function bindFilters(categories) {
+      filterButtons = renderCategoryButtons(filterGroup, categories, "category");
+      for (const btn of filterButtons) {
+        btn.addEventListener("click", () => {
+          currentCategory = btn.dataset.category || "all";
+          updateControls();
+          if (loaded) renderList();
+        });
+      }
+      updateControls();
     }
 
-    updateControls();
+    if (filterGroup) loadSiteSettings().then(settings => bindFilters(settings.categories));
     load();
   }
 
@@ -361,18 +428,21 @@
     const detailContent = document.getElementById("voda-board-detail-content");
     if (!listView || !detailView || !postsContainer) return;
 
-    const categoryButtons = Array.from(listView.querySelectorAll("[data-board-category]"));
+    const categoryGroup = listView.querySelector(".filter-group");
+    let categoryButtons = [];
+    let categoryIds = ["notice", "activity", "recruit"];
     const searchInput = searchForm ? searchForm.querySelector("[name=keyword]") : null;
 
     let allPosts = null;
     let state = { category: "all", keyword: "", page: 1 };
     let lastListUrl = "/board";
+    const listTitle = "게시판 | VODA";
 
     function readUrlState() {
       const params = new URLSearchParams(window.location.search);
       const id = params.get("id");
       const rawCat = params.get("category") || "all";
-      const category = ["all", "notice", "activity", "recruit"].includes(rawCat) ? rawCat : "all";
+      const category = rawCat === "all" || categoryIds.includes(rawCat) ? rawCat : "all";
       const keyword = (params.get("q") || "").trim();
       const rawPage = parseInt(params.get("page") || "1", 10);
       const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
@@ -471,7 +541,7 @@
         const href = `/board?id=${encodeURIComponent(post.id)}`;
         const link = el("a", { href, className: "feed-link" },
           el("span", { className: post.pinned ? "tag tag-accent" : "tag", text: categoryLabel(post.category) }),
-          el("span", { className: "feed-title", text: post.title }),
+          el("span", { className: "feed-title" }, post.title, photoCountBadge(post)),
           el("span", { className: "feed-date", text: post.date || formatDate(post.createdAt) })
         );
         bindPostLink(link, post.id);
@@ -545,6 +615,26 @@
         );
         const body = el("div", { className: "board-detail-body", text: post.content || "" });
         detailContent.append(header, body);
+        const photos = Array.isArray(post.photos) ? post.photos : [];
+        if (photos.length) {
+          const gallery = el("div", { className: "board-photos", "aria-label": "첨부 사진" });
+          photos.forEach((photo, i) => {
+            gallery.append(el("a", {
+              href: photo.url,
+              className: "board-photo-link",
+              target: "_blank",
+              rel: "noopener",
+              "aria-label": `사진 ${i + 1} 원본 보기 (새 탭)`
+            }, el("img", {
+              src: photo.url,
+              alt: `${post.title || "게시물"} 사진 ${i + 1}/${photos.length}`,
+              loading: i < 2 ? "eager" : "lazy",
+              className: "board-photo"
+            })));
+          });
+          detailContent.append(gallery);
+        }
+        document.title = `${post.title || "게시물"} | VODA 게시판`;
       } catch (error) {
         renderState(detailContent, {
           type: "error",
@@ -575,6 +665,7 @@
       } else {
         detailView.hidden = true;
         listView.hidden = false;
+        document.title = listTitle;
         state = {
           category: urlState.category,
           keyword: urlState.keyword,
@@ -586,11 +677,6 @@
       }
     }
 
-    for (const btn of categoryButtons) {
-      btn.addEventListener("click", () => {
-        navigateList({ ...state, category: btn.dataset.boardCategory || "all", page: 1 });
-      });
-    }
 
     if (searchForm) {
       searchForm.addEventListener("submit", event => {
@@ -610,7 +696,18 @@
     }
 
     window.addEventListener("popstate", syncFromLocation);
-    syncFromLocation();
+    loadSiteSettings().then(settings => {
+      categoryIds = settings.categories.map(c => c.id);
+      if (categoryGroup) {
+        categoryButtons = renderCategoryButtons(categoryGroup, settings.categories, "boardCategory");
+        for (const btn of categoryButtons) {
+          btn.addEventListener("click", () => {
+            navigateList({ ...state, category: btn.dataset.boardCategory || "all", page: 1 });
+          });
+        }
+      }
+      syncFromLocation();
+    });
   }
 
   /* ---------------------------------------------------------------- Init */

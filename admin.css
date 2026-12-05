@@ -360,3 +360,24 @@ textarea:focus-visible {
 .login-panel .primary-button { width: 100%; }
 #login-message { color: #a33127; min-height: 24px; }
 .account-line { display: flex; align-items: center; gap: 12px; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.settings-panel { display: grid; gap: 20px; }
+.settings-card { margin-bottom: 20px; padding: 25px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.settings-card h3 { margin: 0; font-size: 18px; }
+.settings-help { color: var(--gray); font-size: 13px; }
+.settings-help code { padding: 1px 4px; background: #f2f4f7; border-radius: 3px; overflow-wrap: anywhere; }
+.settings-rows { margin: 12px 0 0; padding: 0; list-style: none; }
+.settings-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto auto; align-items: center; gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.settings-row.category-row { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+.settings-row input[type="text"] { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 3px; background: #fff; color: var(--navy); }
+.settings-row input[readonly] { background: #f2f4f7; color: var(--gray); }
+.settings-row .row-id { min-width: 120px; color: var(--gray); font-size: 12px; white-space: nowrap; }
+.row-actions { display: flex; gap: 4px; }
+.row-actions button { padding: 6px 9px; border: 1px solid var(--line); border-radius: 3px; background: #fff; color: var(--navy); font-size: 12px; }
+.row-actions button.danger { color: #b42318; }
+.row-actions button:disabled { opacity: 0.4; cursor: default; }
+@media (max-width: 700px) {
+  .settings-row, .settings-row.category-row { grid-template-columns: 1fr; }
+  .settings-card { padding: 18px; }
+}

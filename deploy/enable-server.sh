@@ -87,6 +87,7 @@ User=$server_user
 WorkingDirectory=$app_dir
 Environment=VODA_DATA_DIR=$app_dir/data
 Environment=VODA_HTTPS=1
+Environment=VODA_SITE_URL=https://$site
 Environment=PYTHONDONTWRITEBYTECODE=1
 ExecStart=$app_dir/.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port $port --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log
 Restart=on-failure

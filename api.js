@@ -41,16 +41,31 @@ window.VodaAPI = (() => {
     return data;
   }
 
+  // Navigation menu and board categories, shared by every visitor page; fetched once per page load.
+  let settingsPromise = null;
+
   return {
     request,
+    settings() {
+      if (!settingsPromise) {
+        settingsPromise = request("/api/settings").catch(error => {
+          settingsPromise = null;
+          throw error;
+        });
+      }
+      return settingsPromise;
+    },
+    saveSettings(settings) {
+      settingsPromise = null;
+      return request("/api/settings", {method: "PUT", body: JSON.stringify(settings)});
+    },
     list: kind => request(`/api/content/${kind}`),
     get: (kind, id) => request(`/api/content/${kind}/${encodeURIComponent(id)}`),
     async save(kind, item, editing) {
-      const body = {title: item.title};
+      const body = {title: item.title, photos: (item.photos || []).map(photo => ({id: photo.id}))};
       if (kind === "board") Object.assign(body, {content: item.content, category: item.category, pinned: item.pinned});
       else {
         body.description = item.description;
-        body.photos = (item.photos || []).map(photo => ({id: photo.id}));
         if (kind === "projects") Object.assign(body, {projectCategory: item.projectCategory, link: item.link});
       }
       if (editing) body.updatedAt = item.updatedAt;

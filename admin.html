@@ -53,7 +53,57 @@
 
       <button type="button" data-tab="activities"
         aria-pressed="false">Activities</button>
+
+      <button type="button" data-tab="settings"
+        aria-pressed="false">메뉴·게시판·검색 설정</button>
     </nav>
+
+    <section id="settings-panel" class="settings-panel" aria-labelledby="settings-heading" hidden>
+      <h2 id="settings-heading" class="sr-only">사이트 설정</h2>
+      <form id="settings-form">
+        <section class="settings-card" aria-labelledby="nav-settings-heading">
+          <div class="panel-heading">
+            <h3 id="nav-settings-heading">상단 메뉴</h3>
+            <button type="button" id="add-nav-button" class="small-button">+ 메뉴 추가</button>
+          </div>
+          <p class="settings-help">메뉴 이름과 순서, 표시 여부를 바꿀 수 있습니다. 기본 페이지 메뉴는 삭제 대신 숨길 수 있습니다.
+            주소는 <code>/board?category=분류ID</code>처럼 사이트 안 경로나 <code>https://</code> 주소를 넣습니다.</p>
+          <ol id="nav-rows" class="settings-rows"></ol>
+        </section>
+
+        <section class="settings-card" aria-labelledby="category-settings-heading">
+          <div class="panel-heading">
+            <h3 id="category-settings-heading">게시판 분류(탭)</h3>
+            <button type="button" id="add-category-button" class="small-button">+ 분류 추가</button>
+          </div>
+          <p class="settings-help">게시판과 홈 화면의 분류 탭입니다. 게시물이 남아 있는 분류는 삭제할 수 없습니다.
+            "메뉴에 추가"를 누르면 그 분류만 보여주는 게시판을 상단 메뉴에 넣습니다.</p>
+          <ol id="category-rows" class="settings-rows"></ol>
+        </section>
+
+        <section class="settings-card" aria-labelledby="seo-settings-heading">
+          <h3 id="seo-settings-heading">검색 노출 (Google·Naver)</h3>
+          <label class="field">
+            사이트 설명 (검색 결과에 보이는 문장, 300자 이하)
+            <textarea name="siteDescription" rows="3" maxlength="300"></textarea>
+          </label>
+          <label class="field">
+            Google Search Console 확인 코드
+            <input name="googleVerification" autocomplete="off" placeholder='&lt;meta name="google-site-verification" content="..."&gt; 태그를 통째로 붙여넣어도 됩니다'>
+          </label>
+          <label class="field">
+            네이버 서치어드바이저 확인 코드
+            <input name="naverVerification" autocomplete="off" placeholder='&lt;meta name="naver-site-verification" content="..."&gt; 태그를 통째로 붙여넣어도 됩니다'>
+          </label>
+          <p class="settings-help">사이트맵 주소: <code id="sitemap-url"></code> · Search Console의 "Sitemaps" 메뉴에 이 주소를 제출하세요.</p>
+        </section>
+
+        <p id="settings-message" class="admin-message" role="status"></p>
+        <div class="editor-actions">
+          <button type="submit" id="settings-save-button" class="primary-button">설정 저장</button>
+        </div>
+      </form>
+    </section>
 
     <div class="admin-layout">
       <!-- 왼쪽 목록 -->
@@ -85,11 +135,7 @@
 
           <label class="field" id="category-field">
             분류
-            <select name="category">
-              <option value="notice">공지</option>
-              <option value="activity">활동</option>
-              <option value="recruit">모집</option>
-            </select>
+            <select name="category"></select>
           </label>
 
           <label class="field" id="project-category-field" hidden>

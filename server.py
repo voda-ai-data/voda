@@ -6,6 +6,7 @@ the FastAPI lifespan and every entry point call it.
 """
 import hashlib
 import hmac
+import html
 import io
 import json
 import os
@@ -42,7 +43,10 @@ STORED_EDGE = 2400                    # longest edge of stored WebP photos
 SESSION_SECONDS = 12 * 3600
 LOGIN_WINDOW, LOGIN_LIMIT = 900, 10   # per client address
 ORPHAN_PHOTO_SECONDS = 24 * 3600      # unreferenced uploads older than this are purged
-SCHEMA_VERSION = 2
+MAX_PHOTOS_PER_ITEM = 20
+SCHEMA_VERSION = 3
+# Canonical origin for search engines, e.g. https://voda.ai.kr. Falls back to the request origin.
+SITE_URL = os.environ.get('VODA_SITE_URL', '').strip().rstrip('/')
 
 # Decoding a 40-megapixel image needs several hundred MB; cap concurrent decodes.
 _image_slots = threading.BoundedSemaphore(2)
@@ -80,8 +84,13 @@ def _migrate_v2(conn):
     conn.execute("INSERT OR IGNORE INTO seeded(id, applied) SELECT id, created FROM items WHERE id LIKE 'voda-20261010-%'")
 
 
+def _migrate_v3(conn):
+    # Admin-editable site settings (navigation menu, board categories, search verification).
+    conn.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL)')
+
+
 # Append new migrations here; never edit a released one. Index i upgrades user_version i -> i+1.
-MIGRATIONS = [_migrate_v1, _migrate_v2]
+MIGRATIONS = [_migrate_v1, _migrate_v2, _migrate_v3]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -316,15 +325,15 @@ class Content(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     content: str = Field(default='', max_length=50000)
     description: str = Field(default='', max_length=50000)
-    category: Literal['notice', 'activity', 'recruit'] = 'notice'
+    category: str = Field(default='notice', pattern=r'^[a-z0-9-]{1,30}$')
     pinned: bool = False
     projectCategory: str = Field(default='', max_length=80)
     link: str = Field(default='', max_length=2000)
-    photos: list[PhotoRef] = Field(default_factory=list, max_length=20)
+    photos: list[PhotoRef] = Field(default_factory=list, max_length=MAX_PHOTOS_PER_ITEM)
     updatedAt: int | None = None
 
 
-def validate_link(link: str):
+def validate_link(link: str, label: str = '프로젝트 링크'):
     """Allow absolute http(s) URLs and same-site paths such as /analysis/."""
     link = link.strip()
     if not link:
@@ -337,7 +346,7 @@ def validate_link(link: str):
     except ValueError:
         ok = False
     if not ok:
-        raise HTTPException(422, '프로젝트 링크는 http(s) 주소 또는 /로 시작하는 사이트 내부 경로여야 합니다.')
+        raise HTTPException(422, f'{label}는 http(s) 주소 또는 /로 시작하는 사이트 내부 경로여야 합니다.')
 
 
 def _photo_ids(item) -> set[str]:
@@ -349,7 +358,7 @@ def _delete_unreferenced(conn, candidates: set[str]):
     if not candidates:
         return
     referenced = set()
-    for row in conn.execute("SELECT data FROM items WHERE kind!='board'"):
+    for row in conn.execute('SELECT data FROM items'):
         referenced |= _photo_ids(json.loads(row['data']))
     for photo_id in candidates - referenced:
         conn.execute('DELETE FROM photos WHERE id=?', (photo_id,))
@@ -358,9 +367,9 @@ def _delete_unreferenced(conn, candidates: set[str]):
 def purge_orphan_photos(conn, older_than: float = ORPHAN_PHOTO_SECONDS) -> int:
     """Remove uploads never attached to any item (abandoned editor sessions)."""
     referenced = set()
-    for row in conn.execute("SELECT data FROM items WHERE kind!='board'"):
+    for row in conn.execute('SELECT data FROM items'):
         referenced |= _photo_ids(json.loads(row['data']))
-    stale = [r['id'] for r in conn.execute('SELECT id FROM photos WHERE created<?', (time.time() - older_than,))
+    stale =[r['id'] for r in conn.execute('SELECT id FROM photos WHERE created<?', (time.time() - older_than,))
              if r['id'] not in referenced]
     for photo_id in stale:
         conn.execute('DELETE FROM photos WHERE id=?', (photo_id,))
@@ -401,10 +410,12 @@ def save(kind, body: Content, item_id=None):
         raise HTTPException(422, '제목과 내용을 입력해주세요.')
     if kind == 'projects':
         validate_link(body.link)
-    if (kind == 'board' and body.photos) or (kind == 'projects' and len(body.photos) > 1):
-        raise HTTPException(422, '게시판은 사진 0장, 프로젝트는 대표 사진 1장까지 가능합니다.')
+    if kind == 'projects' and len(body.photos) > 1:
+        raise HTTPException(422, '프로젝트는 대표 사진 1장까지 가능합니다.')
     with db() as conn:
         conn.execute('BEGIN IMMEDIATE')
+        if kind == 'board' and body.category not in {c['id'] for c in read_settings(conn)['categories']}:
+            raise HTTPException(422, '없는 게시판 분류입니다. 사이트 설정에서 분류를 확인해주세요.')
         existing = None
         if item_id:
             row = conn.execute('SELECT data FROM items WHERE id=? AND kind=?', (item_id, kind)).fetchone()
@@ -426,7 +437,7 @@ def save(kind, body: Content, item_id=None):
         item = {'id': item_id or str(uuid4()), 'title': title,
                 'createdAt': existing['createdAt'] if existing else now, 'updatedAt': now}
         if kind == 'board':
-            item.update(content=text, category=body.category, pinned=body.pinned,
+            item.update(content=text, category=body.category, pinned=body.pinned, photos=photos,
                         date=existing['date'] if existing else datetime.now(ZoneInfo('Asia/Seoul')).strftime('%Y.%m.%d'))
         else:
             item.update(description=text, photos=photos)
@@ -463,6 +474,101 @@ def delete_item(kind: KINDS, item_id: str, updatedAt: int, username=Depends(admi
         conn.execute('DELETE FROM items WHERE id=? AND kind=?', (item_id, kind))
         _delete_unreferenced(conn, _photo_ids(existing))
     return {'ok': True}
+
+
+# ---------------------------------------------------------------- site settings
+
+DEFAULT_SETTINGS = {
+    'nav': [
+        {'id': 'home', 'label': 'Home', 'href': '/', 'visible': True},
+        {'id': 'about', 'label': 'About', 'href': '/about', 'visible': True},
+        {'id': 'activities', 'label': 'Activities', 'href': '/activities', 'visible': True},
+        {'id': 'projects', 'label': 'Projects', 'href': '/projects', 'visible': True},
+        {'id': 'board', 'label': 'Board', 'href': '/board', 'visible': True},
+        {'id': 'apply', 'label': 'Apply', 'href': '/apply', 'visible': True},
+    ],
+    'categories': [
+        {'id': 'notice', 'label': '공지'},
+        {'id': 'activity', 'label': '활동'},
+        {'id': 'recruit', 'label': '모집'},
+    ],
+    'siteDescription': 'VODA는 다양한 전공의 대학생이 모여 사회적 가치를 창출하는 AI·데이터 분석 대학생 연합 동아리입니다.',
+    'googleVerification': '',
+    'naverVerification': '',
+}
+SLUG = r'^[a-z0-9][a-z0-9-]{0,39}$'
+VERIFICATION = r'^[A-Za-z0-9_-]{0,200}$'
+
+
+class NavItem(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(pattern=SLUG)
+    label: str = Field(min_length=1, max_length=30)
+    href: str = Field(min_length=1, max_length=2000)
+    visible: bool = True
+
+
+class BoardCategory(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(pattern=SLUG, max_length=30)
+    label: str = Field(min_length=1, max_length=20)
+
+
+class SiteSettings(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    nav: list[NavItem] = Field(min_length=1, max_length=15)
+    categories: list[BoardCategory] = Field(min_length=1, max_length=20)
+    siteDescription: str = Field(default='', max_length=300)
+    googleVerification: str = Field(default='', pattern=VERIFICATION)
+    naverVerification: str = Field(default='', pattern=VERIFICATION)
+    updatedAt: int | None = None
+
+
+def read_settings(conn) -> dict:
+    """Saved settings merged over the defaults; updatedAt is 0 until the first save."""
+    row = conn.execute("SELECT data, updated FROM settings WHERE key='site'").fetchone()
+    saved = json.loads(row['data']) if row else {}
+    return {**json.loads(json.dumps(DEFAULT_SETTINGS)), **saved, 'updatedAt': row['updated'] if row else 0}
+
+
+@app.get('/api/settings')
+def get_settings():
+    with db() as conn:
+        return read_settings(conn)
+
+
+@app.put('/api/settings')
+def update_settings(body: SiteSettings, username=Depends(admin)):
+    nav = [{**item.model_dump(), 'label': item.label.strip(), 'href': item.href.strip()} for item in body.nav]
+    categories = [{**c.model_dump(), 'label': c.label.strip()} for c in body.categories]
+    for name, entries in (('메뉴', nav), ('분류', categories)):
+        if any(not e['label'] for e in entries):
+            raise HTTPException(422, f'{name} 이름을 입력해주세요.')
+        if len({e['id'] for e in entries}) != len(entries):
+            raise HTTPException(422, f'{name} 항목이 중복되었습니다.')
+    for item in nav:
+        validate_link(item['href'], '메뉴 주소')
+    if not any(item['visible'] for item in nav):
+        raise HTTPException(422, '상단 메뉴를 하나 이상 표시해주세요.')
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        current = read_settings(conn)
+        if body.updatedAt != current['updatedAt']:
+            raise HTTPException(409, '다른 곳에서 먼저 수정되었습니다.')
+        removed = {c['id'] for c in current['categories']} - {c['id'] for c in categories}
+        for category in removed:
+            count = conn.execute("SELECT count(*) FROM items WHERE kind='board' AND json_extract(data, '$.category')=?",
+                                 (category,)).fetchone()[0]
+            if count:
+                label = next(c['label'] for c in current['categories'] if c['id'] == category)
+                raise HTTPException(409, f"'{label}' 분류에 게시물이 {count}개 있습니다. 게시물의 분류를 먼저 바꾸거나 삭제해주세요.")
+        now = max(int(time.time() * 1000), current['updatedAt'] + 1)
+        data = {'nav': nav, 'categories': categories, 'siteDescription': body.siteDescription.strip(),
+                'googleVerification': body.googleVerification, 'naverVerification': body.naverVerification}
+        conn.execute("INSERT INTO settings(key, data, updated) VALUES('site',?,?) "
+                     'ON CONFLICT(key) DO UPDATE SET data=excluded.data, updated=excluded.updated',
+                     (json.dumps(data, ensure_ascii=False), now))
+        return read_settings(conn)
 
 
 # ---------------------------------------------------------------- photos
@@ -537,9 +643,112 @@ def health():
 
 PAGES = {'about': 'about.html', 'activities': 'activities.html', 'projects': 'projects.html',
          'board': 'board.html', 'apply': 'apply.html', 'admin': 'admin.html'}
-ASSETS = {'style.css', 'admin.css', 'api.js', 'script.js', 'content.js', 'admin.js'}
+ASSETS = {'style.css', 'admin.css', 'api.js', 'script.js', 'content.js', 'admin.js', 'favicon.ico'}
+
+# Search-engine metadata per public page: (title, description). None means the admin-set site description.
+PAGE_META = {
+    'home': ('VODA | AI·데이터 분석 대학생 연합 동아리', None),
+    'about': ('VODA 소개 | AI·데이터 분석 대학생 연합 동아리', None),
+    'activities': ('활동 기록 | VODA', 'VODA의 지부별 스터디, 네트워킹, 현장 활동 기록과 사진입니다.'),
+    'projects': ('프로젝트 | VODA', 'VODA가 AI·데이터 분석으로 진행한 프로젝트, 독립운동가 관계망, 연구 보고서를 소개합니다.'),
+    'board': ('게시판 | VODA', 'VODA의 공지와 활동, 모집 소식을 확인하세요.'),
+    'apply': ('지원 안내 | VODA', 'VODA 회원 모집 안내입니다.'),
+}
+PAGE_PATHS = {'home': '/', **{name: '/' + name for name in PAGE_META if name != 'home'}}
+INSTAGRAM_URL = 'https://www.instagram.com/voda_data_ai'
 
 app.mount('/images', StaticFiles(directory=ROOT / 'images'), name='images')
+
+
+def site_origin(request: Request) -> str:
+    return SITE_URL or str(request.base_url).rstrip('/')
+
+
+def _plain_summary(text: str, limit: int = 150) -> str:
+    text = ' '.join(text.split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+
+def render_page(name: str, request: Request) -> Response:
+    """Serve a public page with title, description, canonical URL, Open Graph and verification tags."""
+    origin = site_origin(request)
+    with db() as conn:
+        settings = read_settings(conn)
+        post = None
+        post_id = request.query_params.get('id') if name == 'board' else None
+        if post_id:
+            row = conn.execute("SELECT data FROM items WHERE kind='board' AND id=?", (post_id,)).fetchone()
+            post = json.loads(row['data']) if row else None
+    title, description = PAGE_META[name]
+    description = description or settings['siteDescription'] or DEFAULT_SETTINGS['siteDescription']
+    canonical = origin + PAGE_PATHS[name]
+    image = origin + '/images/og-image.png'
+    og_type = 'website'
+    if post:
+        title = f"{post['title']} | VODA 게시판"
+        description = _plain_summary(post.get('content', '')) or description
+        canonical = f"{origin}/board?id={post['id']}"
+        og_type = 'article'
+        if post.get('photos'):
+            image = origin + post['photos'][0]['url']
+    esc = lambda value: html.escape(value, quote=True)
+    tags = [
+        f'<meta name="description" content="{esc(description)}">',
+        f'<link rel="canonical" href="{esc(canonical)}">',
+        '<link rel="icon" href="/favicon.ico" sizes="any">',
+        '<link rel="apple-touch-icon" href="/images/apple-touch-icon.png">',
+        '<meta property="og:site_name" content="VODA">',
+        '<meta property="og:locale" content="ko_KR">',
+        f'<meta property="og:type" content="{og_type}">',
+        f'<meta property="og:title" content="{esc(title)}">',
+        f'<meta property="og:description" content="{esc(description)}">',
+        f'<meta property="og:url" content="{esc(canonical)}">',
+        f'<meta property="og:image" content="{esc(image)}">',
+        '<meta name="twitter:card" content="summary_large_image">',
+    ]
+    if settings['googleVerification']:
+        tags.append(f'<meta name="google-site-verification" content="{esc(settings["googleVerification"])}">')
+    if settings['naverVerification']:
+        tags.append(f'<meta name="naver-site-verification" content="{esc(settings["naverVerification"])}">')
+    if name == 'home':
+        organization = {
+            '@context': 'https://schema.org', '@type': 'Organization', 'name': 'VODA',
+            'alternateName': 'Value-Oriented Data Analysis', 'url': origin + '/',
+            'logo': origin + '/images/icon-512.png', 'description': description, 'sameAs': [INSTAGRAM_URL],
+        }
+        tags.append('<script type="application/ld+json">' + json.dumps(organization, ensure_ascii=False).replace('</', '<\\/') + '</script>')
+    page = (ROOT / ('index.html' if name == 'home' else PAGES[name])).read_text(encoding='utf-8')
+    page = page.replace('<link rel="icon" href="data:,">\n', '', 1)
+    start, end = page.index('<title>'), page.index('</title>') + len('</title>')
+    page = page[:start] + f'<title>{esc(title)}</title>\n  ' + '\n  '.join(tags) + page[end:]
+    return Response(page, media_type='text/html; charset=utf-8')
+
+
+@app.get('/robots.txt')
+def robots(request: Request):
+    origin = site_origin(request)
+    body = f'User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: {origin}/sitemap.xml\n'
+    return Response(body, media_type='text/plain; charset=utf-8')
+
+
+@app.get('/sitemap.xml')
+def sitemap(request: Request):
+    origin = site_origin(request)
+    with db() as conn:
+        posts = [json.loads(r['data']) for r in conn.execute("SELECT data FROM items WHERE kind='board' ORDER BY created DESC")]
+        latest = conn.execute("SELECT max(json_extract(data, '$.updatedAt')) FROM items").fetchone()[0]
+
+    def day(ms):
+        return datetime.fromtimestamp(ms / 1000, ZoneInfo('Asia/Seoul')).strftime('%Y-%m-%d') if ms else None
+
+    urls = [(origin + path, day(latest)) for path in PAGE_PATHS.values()]
+    urls += [(origin + '/analysis/', None), (origin + '/analysis/reports/andong/', None)]
+    urls += [(f"{origin}/board?id={post['id']}", day(post['updatedAt'])) for post in posts]
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    for loc, lastmod in urls:
+        lines.append(f'  <url><loc>{html.escape(loc)}</loc>' + (f'<lastmod>{lastmod}</lastmod>' if lastmod else '') + '</url>')
+    lines.append('</urlset>')
+    return Response('\n'.join(lines) + '\n', media_type='application/xml')
 
 
 @app.get('/analysis/index.html')
@@ -551,8 +760,8 @@ app.mount('/analysis', StaticFiles(directory=ROOT / 'analysis', html=True), name
 
 
 @app.get('/')
-def index():
-    return FileResponse(ROOT / 'index.html')
+def index(request: Request):
+    return render_page('home', request)
 
 
 @app.get('/{filename}')
@@ -561,6 +770,8 @@ def frontend(filename: str, request: Request):
     if filename == 'index.html' or stem in PAGES:
         target = '/' if filename == 'index.html' else '/' + stem
         return RedirectResponse(target + ('?' + request.url.query if request.url.query else ''), status_code=308)
+    if filename in PAGE_META:
+        return render_page(filename, request)
     if filename in PAGES:
         return FileResponse(ROOT / PAGES[filename])
     if filename in ASSETS:
