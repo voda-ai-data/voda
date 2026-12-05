@@ -20,9 +20,10 @@ A club website for VODA (data-analysis student club). One process serves both th
 | Starter content | `seed.py` + `seed/posts.json` (`manage.py seed`) |
 | Visitor UI | `index/about/activities/projects/board/apply.html`, `style.css`, `script.js` (layout, home, board), `content.js` (activities, projects), `api.js` (fetch client) |
 | Admin UI | `admin.html`, `admin.js`, `admin.css` |
+| Member portal | `portal.py` (APIRouter at `/api/portal`: member accounts, roles, tab permissions, attendance, staff work), `portal/` (SPA mounted at `/portal`) |
 | Static sub-apps | `analysis/` (independence-activist network graph, minigame, hidden quiz, research report) |
 | Deploy | `deploy/enable-server.sh` (systemd service + daily backup timer + Caddy HTTPS) |
-| Tests | `tests/test_backend.py` (pytest, temp DB via `tests/conftest.py`), `tests/*_browser_check.py` (Playwright + installed Chrome) |
+| Tests | `tests/test_backend.py`, `tests/test_portal.py` (pytest, temp DB via `tests/conftest.py`), `tests/*_browser_check.py` (Playwright + installed Chrome; `portal_browser_check.py` honours `PLAYWRIGHT_CHROMIUM_PATH`) |
 | Docs | `README.md` (humans, Korean), `docs/` (manual checklist, asset provenance) |
 
 ## Commands
@@ -57,6 +58,14 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Request body caps live in `GuardMiddleware` (1 MB JSON, 10 MB + 64 KB upload) and in the Caddyfile (`max_size 11MB`); change both together.
 - Do not import `server` at module top level in CLI tools before argument parsing (importing it is cheap, but `init_db()` creates files).
 
+## Member portal conventions
+
+- Permission model: the admin account (`admins` table) is absolute; the representative is `settings.portal.presidentId` and has full rights only while assigned; member roles are `member`, `chapter`, `central`. Every tab check runs on the server through `Actor.can(tab)` and chapter scoping through `Actor.scope()`.
+- Never store phone numbers. The roster import derives `initial_id` (chapter code + last four digits) and discards the number. Do not commit real roster data; tests use fictional names.
+- Members must finish `/api/portal/account/setup` before any other portal call (`ready` dependency returns 403 while `must_change` is set).
+- `portal/portal.js` renders with template strings; every server value passes through `esc()`. This is the one exception to the `textContent` rule below; keep it escaped.
+- Portal copy uses formal Korean (합니다체), like the rest of the site.
+
 ## Frontend conventions
 
 - Vanilla JS, no build step, no framework. Render server data with `textContent` / `createElement`; never `innerHTML` with data.
@@ -65,6 +74,7 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Colors: text and button colors must keep WCAG AA contrast (4.5:1). The brand teal for text/buttons is `--page-teal` (#10837e).
 - No emoji as icons, no decorative filler copy, one icon style per page. Mark decorative glyphs `aria-hidden="true"`.
 - Mobile width 390px must not scroll horizontally (the browser checks assert this).
+- The header "멤버 포털" button is a fixed utility link rendered by `script.js` outside `#site-nav`; menu items themselves still come from settings.
 
 ## Before you finish
 

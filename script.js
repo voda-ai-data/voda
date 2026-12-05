@@ -242,7 +242,10 @@
       }
     });
 
-    header.append(el("div", { className: "container header-inner" }, brandLink, menuBtn, nav));
+    // The member portal link is a utility action, not a menu item, so it stays outside the editable nav.
+    const portalLink = el("a", { href: "/portal/", className: "portal-link", text: "멤버 포털" });
+    const actions = el("div", { className: "header-actions" }, portalLink, menuBtn);
+    header.append(el("div", { className: "container header-inner" }, brandLink, nav, actions));
     loadSiteSettings().then(settings => renderNav(settings.nav));
   }
 
