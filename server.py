@@ -38,13 +38,14 @@ KINDS = Literal['board', 'projects', 'activities']
 MAX_PHOTO = 10 * 1024 * 1024          # bytes per uploaded file
 MAX_UPLOAD_BODY = MAX_PHOTO + 65536   # multipart overhead allowance
 MAX_JSON_BODY = 1024 * 1024           # every non-upload request body
+UPLOAD_PATHS = {'/api/photos', '/api/portal/receipt-files'}
 Image.MAX_IMAGE_PIXELS = 40_000_000
 STORED_EDGE = 2400                    # longest edge of stored WebP photos
 SESSION_SECONDS = 12 * 3600
 LOGIN_WINDOW, LOGIN_LIMIT = 900, 10   # per client address
 ORPHAN_PHOTO_SECONDS = 24 * 3600      # unreferenced uploads older than this are purged
 MAX_PHOTOS_PER_ITEM = 20
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 # Canonical origin for search engines, e.g. https://voda.ai.kr. Falls back to the request origin.
 SITE_URL = os.environ.get('VODA_SITE_URL', '').strip().rstrip('/')
 
@@ -89,8 +90,60 @@ def _migrate_v3(conn):
     conn.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL)')
 
 
+def _migrate_v4(conn):
+    # Member portal: chapters, member accounts, permission grants, attendance and staff work.
+    conn.executescript('''
+    CREATE TABLE IF NOT EXISTS chapters (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, code TEXT NOT NULL UNIQUE,
+        sort INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+        chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL, school TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'member', title TEXT NOT NULL DEFAULT '', login_id TEXT NOT NULL UNIQUE,
+        initial_id TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, password TEXT NOT NULL,
+        must_change INTEGER NOT NULL DEFAULT 1, memo TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL, updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS member_sessions (token TEXT PRIMARY KEY,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, expires REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS grants (member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        tab TEXT NOT NULL, PRIMARY KEY(member_id, tab));
+    CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL,
+        required INTEGER NOT NULL, chapter_id INTEGER REFERENCES chapters(id) ON DELETE RESTRICT,
+        starts_at INTEGER NOT NULL, ends_at INTEGER NOT NULL, place_name TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '', lat REAL, lng REAL, radius_m INTEGER NOT NULL,
+        require_location INTEGER NOT NULL, open_before_min INTEGER NOT NULL, close_after_min INTEGER NOT NULL,
+        notice TEXT NOT NULL DEFAULT '', qr_secret TEXT NOT NULL, updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS events_starts ON events(starts_at);
+    CREATE TABLE IF NOT EXISTS attendance (event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, status TEXT NOT NULL,
+        checked_at INTEGER NOT NULL, device_id TEXT, distance_m INTEGER, note TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(event_id, member_id));
+    CREATE TABLE IF NOT EXISTS late_requests (id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, reason TEXT NOT NULL,
+        eta TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, created INTEGER NOT NULL, decided INTEGER,
+        UNIQUE(event_id, member_id));
+    CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, member_id TEXT REFERENCES members(id) ON DELETE SET NULL,
+        member_name TEXT NOT NULL, chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+        used_on TEXT NOT NULL, amount INTEGER NOT NULL, vendor TEXT NOT NULL, purpose TEXT NOT NULL,
+        memo TEXT NOT NULL DEFAULT '', bank TEXT NOT NULL DEFAULT '', file_id TEXT, status TEXT NOT NULL,
+        decided_by TEXT NOT NULL DEFAULT '', decided_at INTEGER, reject_reason TEXT NOT NULL DEFAULT '',
+        paid_at INTEGER, created INTEGER NOT NULL, updated INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS receipt_files (id TEXT PRIMARY KEY, owner TEXT NOT NULL, data BLOB NOT NULL,
+        created REAL NOT NULL);
+    CREATE TABLE IF NOT EXISTS staff_posts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, chapter_id INTEGER
+        REFERENCES chapters(id) ON DELETE SET NULL, data TEXT NOT NULL, author TEXT NOT NULL,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS staff_posts_kind ON staff_posts(kind, created DESC);
+    CREATE TABLE IF NOT EXISTS rsvps (post_id TEXT NOT NULL REFERENCES staff_posts(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE, answer TEXT NOT NULL,
+        comment TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL, PRIMARY KEY(post_id, member_id));
+    ''')
+    # Chapter codes confirmed by the club representative (2026-12-06); login IDs start with them.
+    for sort, (name, code) in enumerate([('동부', 'E'), ('서부', 'W'), ('남부', 'S'), ('북부', 'N'), ('중부', 'C')]):
+        conn.execute('INSERT OR IGNORE INTO chapters(name, code, sort) VALUES(?,?,?)', (name, code, sort))
+
+
 # Append new migrations here; never edit a released one. Index i upgrades user_version i -> i+1.
-MIGRATIONS = [_migrate_v1, _migrate_v2, _migrate_v3]
+MIGRATIONS = [_migrate_v1, _migrate_v2, _migrate_v3, _migrate_v4]
 assert len(MIGRATIONS) == SCHEMA_VERSION
 
 
@@ -213,7 +266,7 @@ class GuardMiddleware:
                 host = headers.get('host', '')
                 if origin != f'{scheme}://{host}':
                     return await reject(403, 'Origin not allowed')
-            limit = MAX_UPLOAD_BODY if path == '/api/photos' else MAX_JSON_BODY
+            limit = MAX_UPLOAD_BODY if path in UPLOAD_PATHS else MAX_JSON_BODY
             length = headers.get('content-length')
             if length is not None:
                 if not length.isdigit():
@@ -725,6 +778,13 @@ def health():
     return {'status': 'ok'}
 
 
+# ---------------------------------------------------------------- member portal
+
+import portal  # noqa: E402  (imports names defined above)
+
+app.include_router(portal.router)
+
+
 # ---------------------------------------------------------------- frontend files
 # Explicit allowlist: only these root files are public. Never expose server code, data/ or .git.
 
@@ -817,7 +877,7 @@ def render_page(name: str, request: Request) -> Response:
 @app.get('/robots.txt')
 def robots(request: Request):
     origin = site_origin(request)
-    body = f'User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\n\nSitemap: {origin}/sitemap.xml\n'
+    body = f'User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /portal\nDisallow: /api/\n\nSitemap: {origin}/sitemap.xml\n'
     return Response(body, media_type='text/plain; charset=utf-8')
 
 
@@ -847,6 +907,7 @@ def analysis_index(request: Request):
 
 
 app.mount('/analysis', StaticFiles(directory=ROOT / 'analysis', html=True), name='analysis')
+app.mount('/portal', StaticFiles(directory=ROOT / 'portal', html=True), name='portal')
 
 
 @app.get('/')
@@ -860,6 +921,8 @@ def frontend(filename: str, request: Request):
     if filename == 'index.html' or stem in PAGES:
         target = '/' if filename == 'index.html' else '/' + stem
         return RedirectResponse(target + ('?' + request.url.query if request.url.query else ''), status_code=308)
+    if filename == 'portal':
+        return RedirectResponse('/portal/' + ('?' + request.url.query if request.url.query else ''), status_code=308)
     if filename in PAGE_META:
         return render_page(filename, request)
     if filename in PAGES:

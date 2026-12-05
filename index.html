@@ -14,21 +14,70 @@
   <a class="skip-link" href="#main-content">본문으로 바로가기</a>
   <header id="site-header"></header>
 
-  <main id="main-content" class="site-main">
+  <main id="main-content" class="site-main site-main-home">
+    <section class="home-hero" aria-labelledby="home-title">
+      <div class="container home-hero-inner">
+        <div class="home-hero-copy">
+          <p class="home-kicker">AI·데이터 분석 대학생 연합 동아리</p>
+          <h1 id="home-title" class="home-title">VODA</h1>
+          <p class="home-subtitle"><span id="secret-quiz-trigger">Value-Oriented Data Analysis</span></p>
+          <p class="home-summary">
+            VODA는 다양한 전공의 대학생이 모여 사회적 가치를 창출하는 AI·데이터 분석 대학생 연합 동아리입니다.
+          </p>
+          <div class="btn-row">
+            <a class="btn btn-primary" href="/projects">프로젝트 보기</a>
+            <a class="btn" href="/about">VODA 소개</a>
+          </div>
+        </div>
+        <figure class="home-hero-art">
+          <img src="/images/about-team.webp" alt="" width="1536" height="1024" aria-hidden="true">
+        </figure>
+      </div>
+    </section>
+
     <div class="container">
-      <section class="home-intro" aria-labelledby="home-title">
-        <h1 id="home-title" class="home-title">VODA</h1>
-        <p class="home-subtitle"><span id="secret-quiz-trigger">Value-Oriented Data Analysis</span></p>
-        <p class="home-summary">
-          VODA는 다양한 전공의 대학생이 모여 사회적 가치를 창출하는 AI·데이터 분석 대학생 연합 동아리입니다.
-        </p>
-        <div class="btn-row">
-          <a class="btn btn-primary" href="/projects">프로젝트 보기</a>
-          <a class="btn" href="/about">VODA 소개</a>
+      <section class="section home-section" aria-labelledby="home-programs-heading">
+        <div class="section-header">
+          <div>
+            <h2 id="home-programs-heading" class="section-title">배움에서 현장으로</h2>
+            <p class="section-desc">지부 활동부터 공모전, 현장 탐방까지 함께 배우고 실천합니다.</p>
+          </div>
+          <a class="text-link" href="/activities">활동 전체 보기</a>
+        </div>
+        <ol class="program-grid">
+          <li class="program-card">
+            <span class="program-num" aria-hidden="true">01</span>
+            <h3 class="program-title">지부별 스터디</h3>
+            <p class="program-body">AI·데이터 기술을 배우고 사회적 쟁점을 함께 토론합니다.</p>
+          </li>
+          <li class="program-card">
+            <span class="program-num" aria-hidden="true">02</span>
+            <h3 class="program-title">네트워킹</h3>
+            <p class="program-body">다른 지부와 만나 경험과 생각을 나눕니다.</p>
+          </li>
+          <li class="program-card">
+            <span class="program-num" aria-hidden="true">03</span>
+            <h3 class="program-title">공모전 TF</h3>
+            <p class="program-body">관심 주제로 팀을 구성해 공모전 프로젝트를 진행합니다.</p>
+          </li>
+          <li class="program-card">
+            <span class="program-num" aria-hidden="true">04</span>
+            <h3 class="program-title">핸즈 온 필드</h3>
+            <p class="program-body">현장을 직접 방문해 필요한 기술과 문제를 살펴봅니다.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="section home-section home-feature" aria-labelledby="home-feature-heading">
+        <div class="feature-copy">
+          <p class="feature-kicker">Project</p>
+          <h2 id="home-feature-heading" class="feature-title">독립운동가 관계망과 연구 보고서</h2>
+          <p class="feature-body">데이터로 역사를 살펴보는 VODA의 분석 프로젝트입니다. 관계망 시각화와 연구 보고서를 직접 확인할 수 있습니다.</p>
+          <a class="btn btn-light" href="/projects">프로젝트 살펴보기</a>
         </div>
       </section>
 
-      <section id="home-notices" class="section" aria-labelledby="home-notices-heading">
+      <section id="home-notices" class="section home-section" aria-labelledby="home-notices-heading">
         <div class="section-header">
           <h2 id="home-notices-heading" class="section-title">최근 소식</h2>
           <a class="text-link home-more" href="/board">더보기</a>
@@ -41,6 +90,19 @@
         </div>
 
         <div id="home-posts"></div>
+      </section>
+
+      <section class="section home-section home-cta" aria-labelledby="home-cta-heading">
+        <div class="cta-card">
+          <h2 id="home-cta-heading" class="cta-title">VODA와 함께하기</h2>
+          <p class="cta-body">모집 일정과 지원 방법은 지원 페이지에서 안내합니다.</p>
+          <a class="btn btn-primary" href="/apply">지원 안내 보기</a>
+        </div>
+        <div class="cta-card cta-card-muted">
+          <h2 class="cta-title">VODA 회원이신가요?</h2>
+          <p class="cta-body">멤버 포털에서 출석체크, 일정, 운영 업무를 이용할 수 있습니다.</p>
+          <a class="btn" href="/portal/">멤버 포털 로그인</a>
+        </div>
       </section>
     </div>
   </main>
