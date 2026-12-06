@@ -269,3 +269,53 @@ table.g td.sum{font-size:15px;font-weight:500;text-align:right;padding:6px 12px}
 .preline{white-space:pre-line}
 .tbl-wrap{overflow-x:auto}
 @media (max-width:600px){.tabset .hide-sm{display:none}}
+
+/* Menu: 대분류 row in the band, 소분류 row under it, full menu overlay (대분류 > 중분류 > 소분류). */
+.secs{align-items:stretch}
+.secs button[aria-current=true]{color:#fff;border-bottom-color:var(--teal);font-weight:700}
+.secs .menu-all{gap:8px;color:#fff;font-weight:600;padding-left:0;margin-right:6px}
+.secs .menu-all svg{width:20px;height:20px}
+.mega-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#FF8C82;margin-left:4px;vertical-align:top}
+.subnav{background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.subnav-in{display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none;margin:0 -16px;padding:0 16px}
+.subnav-in::-webkit-scrollbar{display:none}
+.subnav button{flex:none;display:flex;align-items:center;gap:4px;min-height:48px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:none;color:var(--mute);font:inherit;font-size:15px;white-space:nowrap;cursor:pointer}
+.subnav button:hover{color:var(--ink)}
+.subnav button[aria-current=page]{color:var(--tink);border-bottom-color:var(--teal);font-weight:700}
+.subnav .badge-n{position:static}
+.sub-g{flex:none;font-size:12px;font-weight:600;color:var(--mute);padding:0 4px 0 6px;letter-spacing:.02em}
+.sub-sep{flex:none;width:1px;height:18px;background:var(--line);margin:0 6px}
+.crumb{margin:22px 0 18px}
+.crumb p{display:flex;gap:6px;font-size:13px;color:var(--mute);margin:0 0 4px}
+.crumb h1{font-size:24px;letter-spacing:-.02em}
+.mega{position:fixed;inset:0;z-index:80;background:rgba(9,19,31,.55);display:flex}
+.mega-in{display:grid;grid-template-columns:240px minmax(0,1fr);width:min(100%,1120px);max-height:100%;background:#151E2B;box-shadow:0 20px 60px rgba(0,0,0,.35);overflow:hidden}
+.mega-side{background:var(--tink);color:#fff;display:flex;flex-direction:column;min-height:min(100vh,560px)}
+.mega-head{display:flex;align-items:center;justify-content:space-between;padding:22px 20px 26px}
+.mega-secs{list-style:none;margin:0;padding:0}
+.mega-secs button{display:flex;align-items:center;width:100%;min-height:56px;padding:0 24px;border:0;background:none;color:#fff;font:inherit;font-size:17px;font-weight:600;text-align:left;cursor:pointer}
+.mega-secs button[aria-selected=true]{background:rgba(0,0,0,.18)}
+.mega-secs button:hover{background:rgba(0,0,0,.12)}
+.mega-cols{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));align-content:start;overflow-y:auto}
+.mega-col{padding:24px 20px;border-left:1px solid rgba(255,255,255,.1);min-height:100%}
+.mega-col h3{color:#fff;font-size:16px;margin-bottom:14px}
+.mega-col ul{list-style:none;margin:0;padding:0}
+.mega-col button{display:flex;align-items:center;gap:6px;width:100%;min-height:40px;padding:0;border:0;background:none;color:rgba(255,255,255,.72);font:inherit;font-size:15px;text-align:left;cursor:pointer}
+.mega-col button:hover,.mega-col button[aria-current=page]{color:#fff;text-decoration:underline;text-underline-offset:4px}
+.mega-col .badge-n{position:static}
+body.no-scroll{overflow:hidden}
+@media (max-width:760px){
+  .mega-in{grid-template-columns:120px minmax(0,1fr);width:100%;height:100%}
+  .mega-side{min-height:0}
+  .mega-head{flex-direction:column;align-items:flex-start;gap:12px;padding:16px 12px}
+  .mega-secs button{min-height:52px;padding:0 12px;font-size:15px}
+  .mega-cols{grid-template-columns:minmax(0,1fr)}
+  .mega-col{border-left:0;border-bottom:1px solid rgba(255,255,255,.1);min-height:0;padding:18px 16px}
+  .secs .menu-all span{display:none}
+}
+.choice{border:0;padding:0;margin:0 0 14px}
+.choice legend{font-size:14px;color:var(--mute);margin-bottom:6px;font-weight:500;padding:0}
+.choice-row{display:flex;flex-wrap:wrap;gap:8px}
+.choice-row label{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.choice-row label:has(input:checked){border-color:var(--teal);background:var(--okbg)}
+.att-log{margin:0;padding-left:18px;display:grid;gap:6px;color:var(--ink)}

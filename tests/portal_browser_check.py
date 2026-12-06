@@ -80,19 +80,49 @@ def watch(page, errors):
             and 'ERR_' not in m.text and 'status of 401' not in m.text and errors.append(f'console: {m.text}'))
 
 
+def menu_tabs(page):
+    """Every tab reachable from the full menu, in menu order: [(section id, tab id)]."""
+    page.locator('[data-act=menu-open]').click()
+    expect(page.locator('#mega')).to_be_visible()
+    found = []
+    for sec in [b.get_attribute('data-v') for b in page.locator('#mega [data-act=menu-sec]').all()]:
+        page.locator(f'#mega [data-act=menu-sec][data-v="{sec}"]').click()
+        found += [(sec, b.get_attribute('data-v')) for b in page.locator('#mega [data-act=tab]').all()]
+    page.keyboard.press('Escape')
+    expect(page.locator('#mega')).to_have_count(0)
+    return found
+
+
+def go(page, tab):
+    """Open a tab through the full menu (대분류 -> 중분류 -> 소분류)."""
+    page.locator('[data-act=menu-open]').click()
+    for sec in [b.get_attribute('data-v') for b in page.locator('#mega [data-act=menu-sec]').all()]:
+        page.locator(f'#mega [data-act=menu-sec][data-v="{sec}"]').click()
+        item = page.locator(f'#mega [data-act=tab][data-v="{tab}"]')
+        if item.count():
+            item.click()
+            expect(page.locator('#mega')).to_have_count(0)
+            expect(page.locator(f'.subnav [data-v="{tab}"][aria-current=page]')).to_be_visible()
+            return
+    raise AssertionError(f'tab {tab} not in menu')
+
+
 def visit_tabs(page, label, shots, errors, width):
-    tabs = page.locator('nav.atabs button')
-    names = [tabs.nth(i).get_attribute('data-v') for i in range(tabs.count())]
-    for name in names:
-        page.locator(f'nav.atabs button[data-v="{name}"]').click()
-        page.wait_for_timeout(350)
+    entries = menu_tabs(page)
+    if shots:
+        page.locator('[data-act=menu-open]').click()
+        page.screenshot(path=str(shots / f'{label}-{width}-menu.png'))
+        page.keyboard.press('Escape')
+    for _, name in entries:
+        go(page, name)
+        page.wait_for_timeout(300)
         expect(page.locator('main .spin')).to_have_count(0, timeout=5000)
         overflow = page.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')
         if width <= 400 and overflow > 0:
             errors.append(f'{label}/{name}: horizontal overflow {overflow}px at {width}px')
         if shots:
             page.screenshot(path=str(shots / f'{label}-{width}-{name}.png'), full_page=True)
-    return names
+    return [name for _, name in entries]
 
 
 def run(browser, base, password, shots):
@@ -111,7 +141,7 @@ def run(browser, base, password, shots):
     page.get_by_role('button', name='로그인').click()
     expect(page.locator('nav.atabs')).to_be_visible()
 
-    page.locator('nav.atabs button[data-v="members"]').click()
+    go(page, 'members')
     page.locator('[data-act=m-import]').click()
     page.locator('textarea[name=rows]').fill(ROSTER)
     page.locator('form[data-form=import] button[type=submit]').click()
@@ -130,12 +160,16 @@ def run(browser, base, password, shots):
     status = page.evaluate('([b, h]) => fetch("/api/portal/manage/events", {method: "POST", headers: h, body: JSON.stringify(b)}).then(r => r.status)',
                            [body, HEADERS])
     assert status in (200, 201), status
+    past = {**body, 'title': '서부 0회차 지부모임', 'startsAt': now_ms - 3 * 3600_000, 'endsAt': now_ms - 3600_000}
+    status = page.evaluate('([b, h]) => fetch("/api/portal/manage/events", {method: "POST", headers: h, body: JSON.stringify(b)}).then(r => r.status)',
+                           [past, HEADERS])
+    assert status in (200, 201), status
     page.reload()
     expect(page.locator('nav.atabs')).to_be_visible()
     visit_tabs(page, 'admin', shots, errors, 1280)
 
     # QR screen opens and draws a code.
-    page.locator('nav.atabs button[data-v="checkin"]').click()
+    go(page, 'checkin')
     page.locator('[data-act=qr-open]').first.click()
     expect(page.locator('#qrbox svg')).to_be_visible(timeout=8000)
     if shots:
@@ -159,8 +193,16 @@ def run(browser, base, password, shots):
     page.locator('input[name=pw2]').fill('portal-check-2026')
     page.get_by_role('button', name='저장하고 시작하기').click()
     expect(page.locator('nav.atabs')).to_be_visible()
+    # Correction request for the past meeting, from the attendance list.
+    go(page, 'attendance')
+    page.locator('[data-act=go-corr]').first.click()
+    page.wait_for_load_state('networkidle')
+    page.locator('form[data-form=corr] textarea[name=reason]').fill('19:05에 도착했으나 QR 스캔 오류로 출석이 기록되지 않았습니다.')
+    page.locator('form[data-form=corr] button[type=submit]').click()
+    expect(page.locator('#toast')).to_contain_text('정정 신청을 제출했습니다')
+    expect(page.get_by_text('처리 대기', exact=True)).to_be_visible()
     member_tabs = visit_tabs(page, 'member', shots, errors, 390)
-    assert 'members' not in member_tabs and 'receipts' not in member_tabs, member_tabs
+    assert 'members' not in member_tabs and 'receipts' not in member_tabs and 'correction' in member_tabs, member_tabs
     ctx.close()
 
     # ---------- chapter staff at 390px ----------
@@ -176,8 +218,19 @@ def run(browser, base, password, shots):
     page.locator('input[name=pw2]').fill('portal-check-2026')
     page.get_by_role('button', name='저장하고 시작하기').click()
     expect(page.locator('nav.atabs')).to_be_visible()
+    # The west chapter staff approves it and sees the change history on the board cell.
+    go(page, 'corrmgmt')
+    expect(page.locator('.subnav [data-v=corrmgmt] .badge-n')).to_have_text('1')
+    page.locator('[data-act=corr-ok]').click()
+    expect(page.locator('#toast')).to_contain_text('출결에 반영되었습니다')
+    go(page, 'board')
+    page.locator('[data-act=cell][data-s]').first.click()
+    expect(page.locator('#att-log')).to_contain_text('정정 승인')
+    if shots:
+        page.screenshot(path=str(shots / 'staff-390-cell-history.png'))
+    page.locator('[data-act=close-sheet]').first.click()
     staff_tabs = visit_tabs(page, 'staff', shots, errors, 390)
-    assert 'receipts' in staff_tabs and 'settings' not in staff_tabs, staff_tabs
+    assert 'receipts' in staff_tabs and 'corrmgmt' in staff_tabs and 'settings' not in staff_tabs, staff_tabs
     ctx.close()
 
     if errors:

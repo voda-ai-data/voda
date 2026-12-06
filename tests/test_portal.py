@@ -122,7 +122,7 @@ def test_tabs_follow_role_grants_and_switches():
     admin = admin_client()
     member = setup_account(member_login('E6666', '6666'), 'pahaga')
     tabs = {t['id'] for t in member.get('/api/portal/me').json()['tabs']}
-    assert tabs == {'home', 'schedule', 'attendance', 'late'}
+    assert tabs == {'home', 'schedule', 'attendance', 'late', 'correction'}
     assert member.get('/api/portal/receipts').status_code == 403
     admin_tabs = {t['id'] for t in admin.get('/api/portal/me').json()['tabs']}
     assert admin_tabs == set(portal.TAB_IDS)
@@ -220,6 +220,41 @@ def test_chapter_staff_see_only_their_chapter():
     body = {'title': '서부 일정', 'kind': 'chapter', 'chapterId': west_id, 'startsAt': 1, 'endsAt': 2, 'requireLocation': False}
     assert staff.post('/api/portal/manage/events', json=body, headers=HEADERS).status_code == 403
     assert staff.post('/api/portal/manage/events', json={**body, 'chapterId': east_id}, headers=HEADERS).status_code == 201
+
+
+def test_attendance_correction_request_approval_and_history():
+    imported()
+    admin = admin_client()
+    past = int(time.time() * 1000) - 3 * 3600000
+    event = _make_event(admin, startsAt=past, endsAt=past + 7200000, requireLocation=False, title='지난 모임')
+    future = _make_event(admin, title='다음 모임')
+    member = member_login('pahaga', '새비밀번호-2026')
+    ask = {'eventId': event['id'], 'to': 'present', 'reason': 'QR 스캔 오류로 출석이 누락되었습니다.'}
+    assert member.post('/api/portal/att-changes', json={**ask, 'eventId': future['id']}, headers=HEADERS).status_code == 409
+    created = member.post('/api/portal/att-changes', json=ask, headers=HEADERS)
+    assert created.status_code == 201, created.text
+    assert created.json()['from'] == 'absent' and created.json()['status'] == 'pending'
+    assert member.post('/api/portal/att-changes', json=ask, headers=HEADERS).status_code == 409   # one pending at a time
+    change_id = created.json()['id']
+    # Members cannot decide; staff of the member's chapter can, and a rejection needs a reason.
+    assert member.post(f'/api/portal/manage/att-changes/{change_id}', json={'approve': True}, headers=HEADERS).status_code == 403
+    staff = member_login('chakata', '새비밀번호-2026')
+    assert any(c['id'] == change_id for c in staff.get('/api/portal/manage/overview').json()['changes'])
+    assert staff.post(f'/api/portal/manage/att-changes/{change_id}', json={'approve': False}, headers=HEADERS).status_code == 422
+    decided = staff.post(f'/api/portal/manage/att-changes/{change_id}', json={'approve': True}, headers=HEADERS)
+    assert decided.status_code == 200 and decided.json()['status'] == 'approved', decided.text
+    mine = member.get('/api/portal/dashboard').json()
+    assert next(e for e in mine['events'] if e['id'] == event['id'])['attendance']['status'] == 'manual'
+    assert mine['changes'][0]['status'] == 'approved'
+    assert member.post('/api/portal/att-changes', json=ask, headers=HEADERS).status_code == 409   # already present
+    # Staff can switch it back to absent with a reason; every change is in the history.
+    mid = member_id('파하가')
+    body = {'eventId': event['id'], 'memberId': mid, 'status': 'absent', 'reason': '현장 확인 결과 불참'}
+    assert staff.put('/api/portal/manage/attendance', json=body, headers=HEADERS).status_code == 200
+    log = staff.get('/api/portal/manage/att-log', params={'eventId': event['id'], 'memberId': mid}).json()['log']
+    assert [(r['from'], r['to'], r['source']) for r in log] == [('manual', 'absent', 'staff'), ('absent', 'manual', 'correction')]
+    assert log[0]['note'] == '현장 확인 결과 불참' and log[0]['actor'] == '차카타'
+    assert member.get('/api/portal/manage/att-log', params={'eventId': event['id']}).status_code == 403
 
 
 def _fresh(name):
