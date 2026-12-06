@@ -64,6 +64,7 @@ VODA_DATA_DIR=/tmp/voda-dev .venv/bin/python run.py                      # local
 - Never store phone numbers. The roster import derives `initial_id` (chapter code + last four digits) and discards the number. Do not commit real roster data; tests use fictional names.
 - Members must finish `/api/portal/account/setup` before any other portal call (`ready` dependency returns 403 while `must_change` is set).
 - Every attendance change goes through `_apply_att()` / `_log_att()` so `att_log` keeps who changed what and why (sources: qr, staff, late, correction). Keep that when adding a new way to change attendance.
+- Sheet import (`/manage/att-import/parse`, `/manage/att-import`) reads .xlsx with the standard library (no openpyxl), CSV, pasted cells or a link-shared Google Sheet (docs.google.com IDs only). Phone-like columns are dropped before anything is returned; keep it that way. Import is preview-first (`dryRun`) and blank cells change nothing unless `blankAbsent`.
 - The portal menu tree (대분류 > 중분류 > 소분류) is `MENU` in `portal/portal.js`; it only arranges tabs the server returns. A new tab needs an entry in `TABS` (server) and a place in `MENU` (unplaced tabs fall into "기타").
 - `portal/portal.js` renders with template strings; every server value passes through `esc()`. This is the one exception to the `textContent` rule below; keep it escaped.
 - Portal copy uses formal Korean (합니다체), like the rest of the site.

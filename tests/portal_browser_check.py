@@ -166,6 +166,31 @@ def run(browser, base, password, shots):
     assert status in (200, 201), status
     page.reload()
     expect(page.locator('nav.atabs')).to_be_visible()
+
+    # Sheet import: paste a table, map, preview, apply.
+    go(page, 'attimport')
+    page.locator('[data-act=imp-src][data-v=text]').click()
+    page.locator('form[data-form=imp-text] textarea').fill('지부\t이름\t연락처\t서부 0회차 지부모임\n서부\t가나다\t010-0000-1111\t1\n서부\t없는회원\t\t1\n')
+    page.locator('form[data-form=imp-text] button[type=submit]').click()
+    expect(page.locator('.map-row')).to_have_count(1)
+    expect(page.get_by_text('제외한 열: 연락처')).to_be_visible()
+    page.locator('[data-act=imp-preview]').click()
+    expect(page.get_by_text('미리보기 결과')).to_be_visible()
+    expect(page.get_by_text('명단과 연결되지 않은 줄 1')).to_be_visible()
+    if shots:
+        page.screenshot(path=str(shots / 'admin-1280-import-preview.png'), full_page=True)
+    page.locator('[data-act=imp-apply]').click()
+    page.locator('[data-act=ask-yes]').click()
+    expect(page.locator('#toast')).to_contain_text('출결 1건을 반영했습니다')
+
+    # Direct edit: mark everyone shown absent for the latest started event and save.
+    go(page, 'attedit')
+    page.locator('[data-act=edit-all][data-v=absent]').click()
+    expect(page.locator('.edit-row.changed')).to_have_count(1)
+    if shots:
+        page.screenshot(path=str(shots / 'admin-1280-attedit.png'), full_page=True)
+    page.locator('form[data-form=attedit] button[type=submit]').click()
+    expect(page.locator('#toast')).to_contain_text('출결 1건을 저장했습니다')
     visit_tabs(page, 'admin', shots, errors, 1280)
 
     # QR screen opens and draws a code.
