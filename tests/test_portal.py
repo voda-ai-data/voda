@@ -328,6 +328,100 @@ def test_reset_issues_one_time_password():
     setup_account(client, 'pahaga-new')
 
 
+def _xlsx(rows):
+    """Minimal .xlsx (shared strings + numbers) built with the standard library."""
+    import zipfile
+    from xml.sax.saxutils import escape
+    strings, cells_xml = [], []
+    for r, row in enumerate(rows, start=1):
+        cells = []
+        for c, value in enumerate(row):
+            ref = chr(65 + c) + str(r)
+            if isinstance(value, (int, float)):
+                cells.append(f'<c r="{ref}"><v>{value}</v></c>')
+            elif value != '':
+                strings.append(value)
+                cells.append(f'<c r="{ref}" t="s"><v>{len(strings) - 1}</v></c>')
+        cells_xml.append(f'<row r="{r}">{"".join(cells)}</row>')
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr('xl/workbook.xml', f'<workbook xmlns="{ns}" xmlns:r="{rel}"><sheets><sheet name="26-2 명단" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr('xl/sharedStrings.xml', f'<sst xmlns="{ns}">' + ''.join(f'<si><t>{escape(t)}</t></si>' for t in strings) + '</sst>')
+        z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="{ns}"><sheetData>{"".join(cells_xml)}</sheetData></worksheet>')
+    return buf.getvalue()
+
+
+def test_attendance_sheet_parse_drops_phone_columns():
+    imported()
+    admin = admin_client()
+    raw = _xlsx([['지부', '이름', '연락처', '1회차 지부모임', '10월 MT'],
+                 ['서부', '가나다', '010-0000-0000', 1, ''],
+                 ['동부', '파하가', '010-0000-0001', 0, 'O']])
+    parsed = admin.post('/api/portal/manage/att-import/parse', files={'file': ('출석.xlsx', raw)}, headers=HEADERS)
+    assert parsed.status_code == 200, parsed.text
+    data = parsed.json()
+    assert data['headers'] == ['지부', '이름', '1회차 지부모임', '10월 MT'] and data['dropped'] == ['연락처']
+    assert data['rows'][0] == ['서부', '가나다', '1', ''] and data['sheets'] == ['26-2 명단']
+    assert '010' not in parsed.text
+    pasted = admin.post('/api/portal/manage/att-import/parse', json={'text': '지부\t이름\t전화번호\n서부\t가나다\t010-1\n'}, headers=HEADERS).json()
+    assert pasted['headers'] == ['지부', '이름'] and pasted['rows'] == [['서부', '가나다']]
+    bad = admin.post('/api/portal/manage/att-import/parse', json={'url': 'https://example.com/x'}, headers=HEADERS)
+    assert bad.status_code == 422
+    member = member_login('ganada', 'ganada-pass-2026')
+    assert member.post('/api/portal/manage/att-import/parse', json={'text': 'a\tb\n1\t2'}, headers=HEADERS).status_code == 403
+
+
+def test_attendance_import_preview_apply_and_bulk_edit():
+    imported()
+    admin = admin_client()
+    chapters = admin.get('/api/portal/me').json()['chapters']
+    east = next(c['id'] for c in chapters if c['name'] == '동부')
+    past = int(time.time() * 1000) - 5 * 86400000
+    lecture = _make_event(admin, startsAt=past, endsAt=past + 7200000, requireLocation=False, title='11월 연사 강연', kind='lecture')
+    headers = ['지부', '이름', '연사 강연', '1회차 지부모임', '비고']
+    rows = [['동부', '파하가', 'O', '1', ''], ['동부', '사아자', '', '사유', ''], ['서부', '없는사람', '1', '1', ''], ['동부', '차카타', '?', '0', '']]
+    body = {'headers': headers, 'rows': rows, 'nameCol': 1, 'chapterCol': 0, 'source': '출석.xlsx',
+            'columns': [{'col': 2, 'mode': 'event', 'eventId': lecture['id']},
+                        {'col': 3, 'mode': 'create', 'kind': 'chapter', 'perChapter': True, 'on': '2026-09-10'}]}
+    preview = admin.post('/api/portal/manage/att-import', json=body, headers=HEADERS)
+    assert preview.status_code == 200, preview.text
+    p = preview.json()
+    assert p['dryRun'] and p['summary']['members'] == 3 and p['unmatched'][0]['name'] == '없는사람'
+    assert p['unknown'] == [{'column': '연사 강연', 'name': '차카타', 'value': '?'}]
+    assert p['summary']['blank'] == 1          # 사아자's blank lecture cell changes nothing
+    assert [c['title'] for c in p['created']] == ['동부 1회차 지부모임']
+    with db() as conn:
+        assert not conn.execute("SELECT 1 FROM events WHERE title='동부 1회차 지부모임'").fetchone()   # preview writes nothing
+    applied = admin.post('/api/portal/manage/att-import', json={**body, 'dryRun': False}, headers=HEADERS).json()
+    assert applied['summary'] == p['summary']
+    with db() as conn:
+        ev = conn.execute("SELECT * FROM events WHERE title='동부 1회차 지부모임'").fetchone()
+        assert ev['chapter_id'] == east and not ev['require_location']
+        status = {r['name']: r['status'] for r in conn.execute(
+            'SELECT m.name, a.status FROM attendance a JOIN members m ON m.id=a.member_id WHERE a.event_id=?', (ev['id'],))}
+        assert status == {'파하가': 'manual', '사아자': 'excused'}
+        log = conn.execute("SELECT * FROM att_log WHERE source='import' AND note='출석.xlsx'").fetchall()
+        assert len(log) == 3
+    again = admin.post('/api/portal/manage/att-import', json={**body, 'columns': body['columns'][:1]}, headers=HEADERS).json()
+    assert again['summary']['changes'] == 0 and again['summary']['unchanged'] == 1
+    # Chapter staff edit several members of one event at once; members of another chapter are refused.
+    staff = member_login('chakata', '새비밀번호-2026')
+    ids = {n: member_id(n) for n in ('파하가', '사아자', '가나다')}
+    edit = {'eventId': ev['id'], 'reason': '현장 명단 대조', 'items': [{'memberId': ids['파하가'], 'status': 'absent'},
+                                                                      {'memberId': ids['사아자'], 'status': 'manual'}]}
+    result = staff.put('/api/portal/manage/attendance/bulk', json=edit, headers=HEADERS)
+    assert result.status_code == 200 and result.json()['changed'] == 2, result.text
+    outsider = {**edit, 'items': [{'memberId': ids['가나다'], 'status': 'manual'}]}
+    assert staff.put('/api/portal/manage/attendance/bulk', json=outsider, headers=HEADERS).status_code == 404
+    with db() as conn:
+        assert conn.execute('SELECT status FROM attendance WHERE event_id=? AND member_id=?', (ev['id'], ids['사아자'])).fetchone()['status'] == 'manual'
+        assert not conn.execute('SELECT 1 FROM attendance WHERE event_id=? AND member_id=?', (ev['id'], ids['파하가'])).fetchone()
+
+
 def test_portal_page_and_robots():
     client = new_client()
     assert client.get('/portal?s=a&c=b', follow_redirects=False).headers['location'] == '/portal/?s=a&c=b'

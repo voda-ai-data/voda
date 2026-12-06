@@ -61,6 +61,8 @@ TABS = [
     ('board', '출결표', 'staff', True),
     ('latemgmt', '지각 사유 관리', 'staff', True),
     ('corrmgmt', '출결 정정 관리', 'staff', True),
+    ('attedit', '출석 직접 수정', 'staff', True),
+    ('attimport', '출석 파일 반영', 'staff', True),
     ('events', '일정 관리', 'staff', True),
     ('members', '회원 명단', 'central', False),
 ]
@@ -549,7 +551,7 @@ def cancel_late(event_id: str, actor: Actor = Depends(ready)):
 
 # ---------------------------------------------------------------- attendance management (staff)
 
-MANAGE_TABS = ('checkin', 'board', 'latemgmt', 'corrmgmt', 'events')
+MANAGE_TABS = ('checkin', 'board', 'latemgmt', 'corrmgmt', 'attedit', 'attimport', 'events')
 
 
 def need_any(actor: Actor, tabs):
@@ -1496,3 +1498,342 @@ def answer_meeting(post_id: str, body: Rsvp, actor: Actor = Depends(ready)):
                      'ON CONFLICT(post_id, member_id) DO UPDATE SET answer=excluded.answer, comment=excluded.comment, '
                      'updated=excluded.updated', (post_id, actor.id, body.answer, body.comment.strip(), now_ms()))
     return {'ok': True}
+
+
+# ---------------------------------------------------------------- attendance bulk edit and sheet import
+
+class BulkItem(BaseModel):
+    memberId: str = Field(min_length=1, max_length=60)
+    status: Literal['manual', 'excused', 'absent']
+
+
+class BulkAttendance(BaseModel):
+    eventId: str = Field(min_length=1, max_length=60)
+    items: list[BulkItem] = Field(min_length=1, max_length=1000)
+    reason: str = Field(default='', max_length=300)
+
+
+@router.put('/manage/attendance/bulk')
+def set_attendance_bulk(body: BulkAttendance, actor: Actor = Depends(ready)):
+    """Staff edit many members of one event at once (출석 직접 수정)."""
+    need(actor, 'attedit')
+    changed = 0
+    with db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        e = _scoped_event(conn, actor, body.eventId)
+        for item in body.items:
+            m = _scoped_member(conn, actor, item.memberId)
+            if not applies(e, m['chapter_id']):
+                raise HTTPException(422, f"{m['name']} 님의 지부 일정이 아닙니다.")
+            before = _att_status(conn, e['id'], m['id'])
+            if before == item.status or (item.status == 'manual' and before == 'present'):
+                continue
+            note = {'manual': '운영진 직접 수정', 'excused': '운영진 사유 인정', 'absent': ''}[item.status]
+            _apply_att(conn, e['id'], m['id'], item.status, f'{note} · {actor.name}' if note else '')
+            _log_att(conn, e['id'], m['id'], before, item.status, 'staff', actor.name, body.reason.strip())
+            changed += 1
+    return {'ok': True, 'changed': changed}
+
+
+SHEET_PRIVATE = ('연락처', '전화', '휴대', 'phone', 'mobile')
+MAX_SHEET_FILE = 5 * 1024 * 1024
+MAX_SHEET_ROWS, MAX_SHEET_COLS = 2000, 80
+XLSX_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+XLSX_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+
+
+def _col_index(ref: str) -> int:
+    n = 0
+    for ch in ref:
+        if not ch.isalpha():
+            break
+        n = n * 26 + (ord(ch.upper()) - 64)
+    return n - 1
+
+
+def _cell_text(value: str) -> str:
+    value = (value or '').strip()
+    if re.fullmatch(r'-?\d+\.0+', value):
+        value = value.split('.')[0]
+    return value
+
+
+def _xlsx_sheets(raw: bytes) -> dict[str, list[list[str]]]:
+    """Read every worksheet of an .xlsx with the standard library only (values, not formulas)."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        if sum(i.file_size for i in z.infolist()) > 80 * 1024 * 1024:
+            raise HTTPException(413, '압축을 푼 파일이 너무 큽니다.')
+        shared = []
+        if 'xl/sharedStrings.xml' in z.namelist():
+            for si in ET.fromstring(z.read('xl/sharedStrings.xml')).iter(f'{{{XLSX_NS}}}si'):
+                shared.append(''.join(t.text or '' for t in si.iter(f'{{{XLSX_NS}}}t')))
+        rels = {r.get('Id'): r.get('Target') for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
+        out = {}
+        for sheet in ET.fromstring(z.read('xl/workbook.xml')).iter(f'{{{XLSX_NS}}}sheet'):
+            target = rels.get(sheet.get(f'{{{XLSX_REL}}}id'), '')
+            path = target.lstrip('/') if target.startswith('/') else 'xl/' + target
+            if path not in z.namelist():
+                continue
+            rows = []
+            for row in ET.fromstring(z.read(path)).iter(f'{{{XLSX_NS}}}row'):
+                cells = {}
+                for c in row.iter(f'{{{XLSX_NS}}}c'):
+                    col = _col_index(c.get('r', 'A'))
+                    if col >= MAX_SHEET_COLS:
+                        continue
+                    kind, v = c.get('t'), c.find(f'{{{XLSX_NS}}}v')
+                    if kind == 's':
+                        text = shared[int(v.text)] if v is not None and v.text else ''
+                    elif kind == 'inlineStr':
+                        text = ''.join(t.text or '' for t in c.iter(f'{{{XLSX_NS}}}t'))
+                    else:
+                        text = v.text if v is not None and v.text else ''
+                    cells[col] = _cell_text(text)
+                rows.append([cells.get(i, '') for i in range(max(cells) + 1)] if cells else [])
+                if len(rows) > MAX_SHEET_ROWS:
+                    break
+            out[sheet.get('name') or f'Sheet{len(out) + 1}'] = rows
+        return out
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(422, '엑셀 파일을 읽을 수 없습니다. .xlsx 형식인지 확인해 주십시오.')
+
+
+def _csv_rows(text: str) -> list[list[str]]:
+    text = text.lstrip('﻿')
+    delim = '\t' if text.count('\t') > text.count(',') else ','
+    return [[_cell_text(c) for c in row[:MAX_SHEET_COLS]] for row in csv.reader(io.StringIO(text), delimiter=delim)][:MAX_SHEET_ROWS + 1]
+
+
+def _decode(raw: bytes) -> str:
+    for enc in ('utf-8-sig', 'cp949'):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    raise HTTPException(422, '파일 인코딩을 읽을 수 없습니다. UTF-8 CSV로 저장해 주십시오.')
+
+
+def _google_csv(url: str) -> bytes:
+    """Fetch a link-shared Google Sheet as CSV. Only docs.google.com sheet IDs are accepted."""
+    import urllib.request
+    m = re.search(r'docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]{20,})', url)
+    if not m:
+        raise HTTPException(422, '구글 시트 주소(docs.google.com/spreadsheets/d/...)를 입력해 주십시오.')
+    gid = re.search(r'[#?&]gid=(\d+)', url)
+    export = f'https://docs.google.com/spreadsheets/d/{m.group(1)}/export?format=csv' + (f'&gid={gid.group(1)}' if gid else '')
+    try:
+        with urllib.request.urlopen(urllib.request.Request(export, headers={'User-Agent': 'voda-portal'}), timeout=15) as res:
+            kind = res.headers.get('Content-Type', '')
+            raw = res.read(MAX_SHEET_FILE + 1)
+    except Exception:
+        raise HTTPException(422, '구글 시트를 가져오지 못했습니다. 공유 설정을 "링크가 있는 모든 사용자"로 바꾸거나, 파일로 내려받아 올려 주십시오.')
+    if 'text/csv' not in kind or len(raw) > MAX_SHEET_FILE:
+        raise HTTPException(422, '구글 시트를 가져오지 못했습니다. 공유 설정을 "링크가 있는 모든 사용자"로 바꾸거나, 파일로 내려받아 올려 주십시오.')
+    return raw
+
+
+def _sheet_out(rows: list[list[str]], sheets: list[str], sheet: str) -> dict:
+    rows = [r for r in rows if any(c.strip() for c in r)]
+    if len(rows) < 2:
+        raise HTTPException(422, '제목 줄과 회원 줄이 있는 표가 필요합니다.')
+    width = min(max(len(r) for r in rows), MAX_SHEET_COLS)
+    rows = [(r + [''] * width)[:width] for r in rows]
+    headers = [h.strip() or f'{i + 1}열' for i, h in enumerate(rows[0])]
+    # Phone columns are dropped here so they never reach the browser or the request log.
+    keep = [i for i, h in enumerate(headers) if not any(p in h.lower() for p in SHEET_PRIVATE)]
+    return {'headers': [headers[i] for i in keep], 'rows': [[r[i] for i in keep] for r in rows[1:MAX_SHEET_ROWS + 1]],
+            'dropped': [headers[i] for i in range(width) if i not in keep], 'sheets': sheets, 'sheet': sheet}
+
+
+@router.post('/manage/att-import/parse')
+async def parse_attendance_sheet(request: Request, actor: Actor = Depends(ready)):
+    """Turn an uploaded .xlsx/.csv, a Google Sheet link or pasted cells into a header + rows table."""
+    need(actor, 'attimport')
+    if request.headers.get('content-type', '').startswith('multipart/'):
+        form = await request.form()
+        upload, sheet = form.get('file'), str(form.get('sheet') or '')
+        if upload is None or not hasattr(upload, 'read'):
+            raise HTTPException(422, '파일을 선택해 주십시오.')
+        raw = await upload.read()
+        if len(raw) > MAX_SHEET_FILE:
+            raise HTTPException(413, '파일은 5MB 이하여야 합니다.')
+        name = (upload.filename or '').lower()
+        if name.endswith('.xlsx') or raw[:2] == b'PK':
+            book = _xlsx_sheets(raw)
+            if not book:
+                raise HTTPException(422, '엑셀 파일에 시트가 없습니다.')
+            pick = sheet if sheet in book else next(iter(book))
+            return _sheet_out(book[pick], list(book), pick)
+        if name.endswith('.xls'):
+            raise HTTPException(422, '.xls(예전 형식)는 읽을 수 없습니다. 엑셀에서 .xlsx 또는 CSV로 저장해 주십시오.')
+        return _sheet_out(_csv_rows(_decode(raw)), [], '')
+    body = await request.json()
+    if body.get('url'):
+        return _sheet_out(_csv_rows(_decode(_google_csv(str(body['url'])))), [], '')
+    text = str(body.get('text') or '')
+    if not text.strip():
+        raise HTTPException(422, '파일, 구글 시트 주소 또는 붙여넣은 표가 필요합니다.')
+    return _sheet_out(_csv_rows(text), [], '')
+
+
+PRESENT_WORDS = {'1', 'o', '○', '◯', 'v', '✓', 'y', 'yes', 'true', '출', '출석', '참석', '참여'}
+EXCUSED_WORDS = {'△', '사', '사유', '공결', '사유인정', '인정', 'e', 'excused'}
+ABSENT_WORDS = {'0', 'x', '×', 'n', 'no', 'false', '결', '결석', '불참', '미참여'}
+
+
+def _sheet_status(value: str, blank_absent: bool) -> str | None:
+    v = re.sub(r'\s+', '', value or '').lower()
+    if not v:
+        return 'absent' if blank_absent else None
+    if v in PRESENT_WORDS:
+        return 'manual'
+    if v in EXCUSED_WORDS:
+        return 'excused'
+    if v in ABSENT_WORDS:
+        return 'absent'
+    return 'unknown'
+
+
+class ImportColumn(BaseModel):
+    col: int = Field(ge=0, lt=MAX_SHEET_COLS)
+    mode: Literal['seq', 'event', 'create']
+    seq: int | None = Field(default=None, ge=1, le=50)       # n-th chapter meeting of each member's chapter
+    eventId: str | None = Field(default=None, max_length=60)
+    kind: Literal['chapter', 'lecture', 'mt', 'closing', 'run', 'etc'] = 'etc'
+    title: str = Field(default='', max_length=60)
+    on: date | None = None                                   # date for a new event
+    perChapter: bool = False
+    required: bool = True
+
+
+class ImportBody(BaseModel):
+    headers: list[str] = Field(max_length=MAX_SHEET_COLS)
+    rows: list[list[str]] = Field(min_length=1, max_length=MAX_SHEET_ROWS)
+    nameCol: int = Field(ge=0, lt=MAX_SHEET_COLS)
+    chapterCol: int | None = Field(default=None, ge=0, lt=MAX_SHEET_COLS)
+    columns: list[ImportColumn] = Field(min_length=1, max_length=MAX_SHEET_COLS)
+    blankAbsent: bool = False
+    dryRun: bool = True
+    source: str = Field(default='', max_length=120)
+
+
+def _norm(s: str) -> str:
+    return re.sub(r'\s+', '', s or '')
+
+
+@router.post('/manage/att-import')
+def import_attendance(body: ImportBody, actor: Actor = Depends(ready)):
+    """Preview (dryRun) or apply attendance from a sheet. Blank cells change nothing unless blankAbsent."""
+    need(actor, 'attimport')
+    if any(c.mode == 'create' for c in body.columns) and not actor.can('events'):
+        raise HTTPException(403, "새 일정을 만들려면 '일정 관리' 권한이 필요합니다.")
+    cell = lambda row, i: row[i].strip() if i is not None and i < len(row) else ''
+    with db() as conn:
+        if not body.dryRun:
+            conn.execute('BEGIN IMMEDIATE')
+        chapters = {r['id']: dict(r) for r in conn.execute('SELECT id, name, code FROM chapters')}
+        ch_by_text = {}
+        for c in chapters.values():
+            ch_by_text[_norm(c['name'])] = c['id']
+            ch_by_text[c['code'].lower()] = c['id']
+            ch_by_text[_norm(c['name']).removesuffix('지부')] = c['id']
+        members = [dict(r) for r in conn.execute('SELECT id, name, chapter_id FROM members')
+                   if actor.sees_all_chapters or r['chapter_id'] == actor.chapter_id]
+        by_name = {}
+        for m in members:
+            by_name.setdefault(_norm(m['name']), []).append(m)
+        events = [e for e in _events(conn) if actor.scope(e['chapter_id'])]
+        ev_by_id = {e['id']: e for e in events}
+        chapter_meetings = {}
+        for e in events:
+            if e['kind'] == 'chapter':
+                for cid in (chapters if e['chapter_id'] is None else [e['chapter_id']]):
+                    chapter_meetings.setdefault(cid, []).append(e)
+
+        unmatched, matched = [], []
+        for idx, row in enumerate(body.rows):
+            name = _norm(cell(row, body.nameCol))
+            if not name:
+                continue
+            ch_text = _norm(cell(row, body.chapterCol)).lower() if body.chapterCol is not None else ''
+            ch_id = ch_by_text.get(ch_text, ch_by_text.get(ch_text.removesuffix('지부'))) if ch_text else None
+            cands = by_name.get(name, [])
+            if ch_text:
+                cands = [m for m in cands if m['chapter_id'] == ch_id]
+            if len(cands) != 1:
+                reason = '같은 이름이 여러 명' if len(cands) > 1 else ('명단에 없음' if not by_name.get(name) else '지부가 다름')
+                unmatched.append({'row': idx + 2, 'name': cell(row, body.nameCol), 'chapter': cell(row, body.chapterCol), 'reason': reason})
+                continue
+            matched.append((row, cands[0]))
+
+        created, planned, missing, unknown = [], {}, {}, []
+        summary = {'members': len(matched), 'changes': 0, 'unchanged': 0, 'blank': 0, 'created': 0}
+        changes = []
+
+        def target_event(col: ImportColumn, m: dict):
+            if col.mode == 'event':
+                e = ev_by_id.get(col.eventId or '')
+                return e if e and applies(e, m['chapter_id']) else None
+            if col.mode == 'seq':
+                lst = chapter_meetings.get(m['chapter_id'], [])
+                return lst[col.seq - 1] if col.seq and len(lst) >= col.seq else None
+            key = (col.col, m['chapter_id'] if col.perChapter else None)
+            if key not in planned:
+                if not col.on:
+                    raise HTTPException(422, f"'{body.headers[col.col] if col.col < len(body.headers) else col.col}' 열의 새 일정 날짜를 입력해 주십시오.")
+                cname = chapters.get(m['chapter_id'], {}).get('name', '') if col.perChapter else ''
+                title = (col.title or (body.headers[col.col] if col.col < len(body.headers) else '일정')).strip()
+                title = f'{cname} {title}'.strip() if cname and not title.startswith(cname) else title
+                from datetime import datetime
+                from zoneinfo import ZoneInfo
+                start = int(datetime(col.on.year, col.on.month, col.on.day, 19, 0, tzinfo=ZoneInfo('Asia/Seoul')).timestamp() * 1000)
+                values = {'id': str(uuid4()), 'title': title[:80], 'kind': col.kind, 'required': int(col.required),
+                          'chapter_id': key[1], 'starts_at': start, 'ends_at': start + 2 * 3600 * 1000, 'place_name': '',
+                          'address': '', 'lat': None, 'lng': None, 'radius_m': 200, 'require_location': 0,
+                          'open_before_min': 30, 'close_after_min': 15, 'notice': '출석 파일 반영으로 만든 일정입니다.',
+                          'qr_secret': secrets.token_hex(16), 'updated': now_ms()}
+                if key[1] is not None and not actor.scope(key[1]) or key[1] is None and not actor.sees_all_chapters:
+                    planned[key] = None
+                else:
+                    if not body.dryRun:
+                        conn.execute(f'INSERT INTO events({", ".join(values)}) VALUES({", ".join("?" * len(values))})', list(values.values()))
+                    created.append({'title': values['title'], 'date': col.on.isoformat(), 'chapterId': key[1]})
+                    planned[key] = values
+            return planned[key]
+
+        for col in body.columns:
+            header = body.headers[col.col] if col.col < len(body.headers) else f'{col.col + 1}열'
+            for row, m in matched:
+                want = _sheet_status(cell(row, col.col), body.blankAbsent)
+                if want is None:
+                    summary['blank'] += 1
+                    continue
+                if want == 'unknown':
+                    if len(unknown) < 50:
+                        unknown.append({'column': header, 'name': m['name'], 'value': cell(row, col.col)})
+                    continue
+                e = target_event(col, m)
+                if not e:
+                    missing.setdefault(header, set()).add(chapters.get(m['chapter_id'], {}).get('name', '지부 없음'))
+                    continue
+                before = 'absent' if e['id'] not in ev_by_id and col.mode == 'create' else _att_status(conn, e['id'], m['id'])
+                if before == want or (want == 'manual' and before == 'present'):
+                    summary['unchanged'] += 1
+                    continue
+                summary['changes'] += 1
+                if len(changes) < 300:
+                    changes.append({'member': m['name'], 'chapter': chapters.get(m['chapter_id'], {}).get('name', ''),
+                                    'event': e['title'], 'column': header, 'from': before, 'to': want})
+                if not body.dryRun:
+                    note = '' if want == 'absent' else f'파일 반영 · {actor.name}'
+                    _apply_att(conn, e['id'], m['id'], want, note)
+                    _log_att(conn, e['id'], m['id'], before, want, 'import', actor.name, body.source.strip() or '출석 파일 반영')
+        summary['created'] = len(created)
+        return {'dryRun': body.dryRun, 'summary': summary, 'changes': changes, 'unmatched': unmatched,
+                'missing': [{'column': k, 'chapters': sorted(v)} for k, v in missing.items()],
+                'unknown': unknown, 'created': created}

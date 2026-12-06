@@ -126,7 +126,7 @@ const P = '/api/portal';
 const S = {
   me: null, tab: 'home', dash: null, adm: null, members: null, receipts: null, posts: {}, settings: null,
   qrSid: null, qr: null, lateSid: null, loginMode: 'member', loginErr: '', pending: null,
-  filt: { ch: '', q: '' }, mfilt: { ch: '', q: '' }, rfilt: '', presQ: ''
+  filt: { ch: '', q: '' }, mfilt: { ch: '', q: '' }, rfilt: '', presQ: '', edit: { sid: null, draft: {}, q: '' }, imp: null, impSrc: 'file'
 };
 function deviceId() { let d = store.get('voda_device'); if (!d) { d = uid(); store.set('voda_device', d); } return d; }
 const chapters = () => (S.me && S.me.chapters) || [];
@@ -394,7 +394,7 @@ function allTabs() {
    the tree only arranges what the server says this person may open. */
 const MENU = [
   { id: 'my', label: '내 활동', groups: [{ label: '홈', tabs: ['home'] }, { label: '일정', tabs: ['schedule'] }, { label: '출결', tabs: ['attendance', 'late', 'correction'] }] },
-  { id: 'att', label: '출결 관리', groups: [{ label: '현장 출석', tabs: ['checkin'] }, { label: '출결 기록', tabs: ['board'] }, { label: '요청 처리', tabs: ['latemgmt', 'corrmgmt'] }, { label: '일정', tabs: ['events'] }] },
+  { id: 'att', label: '출결 관리', groups: [{ label: '현장 출석', tabs: ['checkin'] }, { label: '출결 기록', tabs: ['board', 'attedit', 'attimport'] }, { label: '요청 처리', tabs: ['latemgmt', 'corrmgmt'] }, { label: '일정', tabs: ['events'] }] },
   { id: 'ops', label: '운영 업무', groups: [{ label: '회의', tabs: ['meetings', 'agendas'] }, { label: '재정', tabs: ['receipts'] }, { label: '자료', tabs: ['docs'] }] },
   { id: 'admin', label: '포털 관리', groups: [{ label: '회원', tabs: ['members'] }, { label: '설정', tabs: ['settings'] }] },
 ];
@@ -446,7 +446,7 @@ function closeMenu(restore = true) {
 const VIEWS = {
   home: () => needDash(partHome), schedule: () => needDash(partSched), attendance: () => needDash(partAtt), late: () => needDash(partLate),
   correction: () => needDash(partCorrection),
-  checkin: () => needAdm(admQrList), board: () => needAdm(admBoard), latemgmt: () => needAdm(admLate), corrmgmt: () => needAdm(admCorr), events: () => needAdm(admSess),
+  checkin: () => needAdm(admQrList), board: () => needAdm(admBoard), latemgmt: () => needAdm(admLate), corrmgmt: () => needAdm(admCorr), attedit: () => needAdm(admEdit), attimport: () => needAdm(admImport), events: () => needAdm(admSess),
   members: viewMembers, receipts: viewReceipts, meetings: () => viewPosts('meetings'), agendas: () => viewPosts('agendas'),
   docs: () => viewPosts('docs'), settings: viewSettings
 };
@@ -488,7 +488,7 @@ async function loadTab(tab, silent) {
   try {
     if (['home', 'schedule', 'attendance', 'late', 'correction'].includes(tab) && isMember()) {
       const d = await api(P + '/dashboard'); clockOffset = d.now - Date.now(); S.dash = d;
-    } else if (['checkin', 'board', 'latemgmt', 'corrmgmt', 'events'].includes(tab)) {
+    } else if (['checkin', 'board', 'latemgmt', 'corrmgmt', 'attedit', 'attimport', 'events'].includes(tab)) {
       const d = await api(P + '/manage/overview'); clockOffset = d.now - Date.now(); S.adm = indexAdm(d);
     } else if (tab === 'members') S.members = await api(P + '/members');
     else if (tab === 'receipts') S.receipts = await api(P + '/receipts');
@@ -835,6 +835,121 @@ function admCorr() {
     <section><h2 style="margin-bottom:10px">처리 대기 ${pend.length}</h2>${pend.length ? `<div class="sess-grid">${pend.map(card).join('')}</div>` : '<div class="card empty">처리할 정정 신청이 없습니다.</div>'}</section>
     ${done.length ? `<section class="sect"><h2 style="margin-bottom:10px">처리한 신청</h2><div class="sess-grid">${done.map(card).join('')}</div></section>` : ''}`;
 }
+/* attendance: direct edit of one event (출석 직접 수정) */
+const EDIT_OPTS = [['manual', '출석'], ['excused', '사유'], ['absent', '결석']];
+function editState(e, m) { const x = S.adm.att.get(e.id + '|' + m.id); return x ? (x.status === 'present' ? 'manual' : x.status) : 'absent'; }
+function admEdit() {
+  const a = S.adm, t = now();
+  const evs = a.events.slice().sort((x, y) => y.startsAt - x.startsAt);
+  if (!evs.length) return '<div class="card empty">먼저 일정 관리에서 일정을 만들어 주십시오.</div>';
+  const started = evs.filter(e => e.startsAt <= t);
+  const e = a.eById.get(S.edit.sid) || started[0] || evs[evs.length - 1];
+  if (S.edit.sid !== e.id) { S.edit = { sid: e.id, draft: {}, q: S.edit.q || '' }; }
+  const q = normName(S.edit.q || '');
+  const people = a.members.filter(m => pApplies(e, m) && (!q || m.name.includes(q)));
+  const draft = S.edit.draft, nChanged = Object.keys(draft).length;
+  const row = m => {
+    const cur = editState(e, m), val = draft[m.id] || cur;
+    return `<div class="edit-row${draft[m.id] ? ' changed' : ''}"><div class="edit-name"><b>${esc(m.name)}</b> <span class="small mute">${esc(chName(m.chapterId))}</span>${draft[m.id] ? `<span class="small" style="color:var(--tink)"> · ${esc(ATT_LBL[cur])} → ${esc(ATT_LBL[val])}</span>` : ''}</div>
+      <div class="edit-opts" role="radiogroup" aria-label="${esc(m.name)} 출결">${EDIT_OPTS.map(([v, l]) => `<label class="opt opt-${v}"><input type="radio" name="st-${esc(m.id)}" value="${v}" data-chg="edit-st" data-m="${esc(m.id)}" data-cur="${cur}" ${val === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>`;
+  };
+  return `<p class="lead-text">일정을 고른 뒤 회원별 출결을 바꾸고 저장합니다. 바꾼 칸만 저장되며, 모든 변경은 변경 이력에 기록됩니다.</p>
+    <div class="card"><div class="grid2">
+      <label class="f"><span>일정</span><select data-chg="edit-sid">${evs.map(x => `<option value="${esc(x.id)}" ${x === e ? 'selected' : ''}>${esc(fMD(x.startsAt) + ' ' + x.title + (x.startsAt > t ? ' (예정)' : ''))}</option>`).join('')}</select></label>
+      <label class="f"><span>이름 검색</span><input type="search" value="${esc(S.edit.q || '')}" data-inp="edit-q" placeholder="이름"></label></div>
+      <div class="acts" style="margin-top:0"><button class="btn sm" data-act="edit-all" data-v="manual">보이는 회원 모두 출석</button><button class="btn sm" data-act="edit-all" data-v="absent">보이는 회원 모두 결석</button>${nChanged ? '<button class="btn sm ghost" data-act="edit-reset">변경 취소</button>' : ''}</div></div>
+    <form data-form="attedit" novalidate>
+      <div class="edit-list">${people.map(row).join('') || '<div class="empty">해당 회원이 없습니다.</div>'}</div>
+      <div class="edit-bar"><input name="reason" maxlength="300" placeholder="변경 사유 (선택, 변경 이력에 기록)" aria-label="변경 사유"><button class="btn pri" type="submit" ${nChanged ? '' : 'disabled'}>변경 ${nChanged}건 저장</button></div>
+    </form>`;
+}
+
+/* attendance: import from a sheet (출석 파일 반영) */
+const IMP_SKIP = /^(지부|지부명|이름|성명|학교|연락처|전화번호|운영진|비고|합계|번호|학번|전공|학과)$|회비|납부|톡방|초대|출석률/;
+function impGuess(header) {
+  const h = header.replace(/\s+/g, ''), m = h.match(/(\d+)회차/);
+  const ev = h && S.adm.events.find(e => e.title.replace(/\s+/g, '') === h);
+  if (ev) return { target: 'ev:' + ev.id };
+  if (IMP_SKIP.test(h)) return { target: 'skip' };
+  if (m && /지부|모임/.test(h)) {
+    // Use the n-th chapter meeting when the portal already has that many; otherwise offer to create one per chapter.
+    const perCh = {}; S.adm.events.filter(e => e.kind === 'chapter').forEach(e => { const k = e.chapterId == null ? 'all' : e.chapterId; perCh[k] = (perCh[k] || 0) + 1; });
+    if (Object.values(perCh).some(n => n >= +m[1])) return { target: 'seq:' + m[1] };
+    return { target: 'new', kind: 'chapter', required: true, perChapter: true, on: '' };
+  }
+  const kind = /MT|엠티/i.test(h) ? 'mt' : /강연|특강/.test(h) ? 'lecture' : /총회/.test(h) ? 'closing' : /RUN|런/i.test(h) ? 'run' : /회차|지부/.test(h) ? 'chapter' : 'etc';
+  const near = S.adm.events.find(e => { const t = e.title.replace(/\s+/g, ''); return t.includes(h) || h.includes(t); });
+  if (near) return { target: 'ev:' + near.id };
+  return { target: 'new', kind, required: !['run', 'etc'].includes(kind), perChapter: kind === 'chapter', on: '' };
+}
+function impLoad(r, source) {
+  const find = re => r.headers.findIndex(h => re.test(h.replace(/\s+/g, '')));
+  S.imp = { ...r, source, nameCol: Math.max(0, find(/이름|성명/)), chapterCol: find(/지부/), blankAbsent: false, preview: null,
+    cols: r.headers.map((h, i) => ({ col: i, ...impGuess(h) })) };
+}
+function impTargets(c) {
+  const a = S.adm, seqs = Array.from({ length: 12 }, (_, i) => i + 1);
+  return `<option value="skip" ${c.target === 'skip' ? 'selected' : ''}>반영 안 함</option>
+    <optgroup label="지부모임 회차 (회원 지부별로 연결)">${seqs.map(n => `<option value="seq:${n}" ${c.target === 'seq:' + n ? 'selected' : ''}>${n}회차 지부모임</option>`).join('')}</optgroup>
+    <optgroup label="등록된 일정">${a.events.map(e => `<option value="ev:${esc(e.id)}" ${c.target === 'ev:' + e.id ? 'selected' : ''}>${esc(fMD(e.startsAt) + ' ' + e.title)}</option>`).join('')}</optgroup>
+    <option value="new" ${c.target === 'new' ? 'selected' : ''}>새 일정 만들기</option>`;
+}
+function impBody(dryRun) {
+  const s = S.imp;
+  const columns = s.cols.filter(c => c.target !== 'skip' && c.col !== s.nameCol && c.col !== s.chapterCol).map(c => {
+    if (c.target.startsWith('seq:')) return { col: c.col, mode: 'seq', seq: +c.target.slice(4) };
+    if (c.target.startsWith('ev:')) return { col: c.col, mode: 'event', eventId: c.target.slice(3) };
+    return { col: c.col, mode: 'create', kind: c.kind || 'etc', on: c.on || null, perChapter: !!c.perChapter, required: !!c.required, title: s.headers[c.col] };
+  });
+  if (!columns.length) throw new Error('반영할 출석 열을 하나 이상 선택해 주십시오.');
+  return { headers: s.headers, rows: s.rows, nameCol: s.nameCol, chapterCol: s.chapterCol >= 0 ? s.chapterCol : null, columns, blankAbsent: s.blankAbsent, dryRun, source: s.source };
+}
+function impPreview(p) {
+  const sm = p.summary;
+  return `<section class="card" style="margin-top:16px"><h3>${p.dryRun ? '미리보기 결과' : '반영 완료'}</h3>
+    <div class="stats" style="margin:12px 0">
+      <div class="stat"><div class="n num">${sm.members}</div><div class="l">연결된 회원</div></div>
+      <div class="stat"><div class="n num">${sm.changes}</div><div class="l">${p.dryRun ? '바뀔 출결' : '바뀐 출결'}</div></div>
+      <div class="stat"><div class="n num">${sm.unchanged}</div><div class="l">이미 같음</div></div>
+      <div class="stat"><div class="n num">${sm.created}</div><div class="l">${p.dryRun ? '새로 만들 일정' : '만든 일정'}</div></div></div>
+    ${sm.blank ? `<p class="small mute">빈 칸 ${sm.blank}개는 변경하지 않았습니다.</p>` : ''}
+    ${p.unmatched.length ? `<h4 class="sect-h">명단과 연결되지 않은 줄 ${p.unmatched.length}</h4><ul class="small">${p.unmatched.slice(0, 50).map(u => `<li>${u.row}행 ${esc(u.chapter)} ${esc(u.name)} · ${esc(u.reason)}</li>`).join('')}</ul>` : ''}
+    ${p.missing.length ? `<h4 class="sect-h">연결할 일정이 없는 열</h4><ul class="small">${p.missing.map(x => `<li>${esc(x.column)} · ${esc(x.chapters.join(', '))} (일정 관리에서 일정을 만들거나 "새 일정 만들기"를 선택)</li>`).join('')}</ul>` : ''}
+    ${p.unknown.length ? `<h4 class="sect-h">읽을 수 없는 값</h4><ul class="small">${p.unknown.map(x => `<li>${esc(x.column)} · ${esc(x.name)} · "${esc(x.value)}"</li>`).join('')}</ul>` : ''}
+    ${p.created.length ? `<h4 class="sect-h">${p.dryRun ? '새로 만들 일정' : '만든 일정'}</h4><ul class="small">${p.created.map(x => `<li>${esc(x.date)} ${esc(x.title)}</li>`).join('')}</ul>` : ''}
+    ${p.changes.length ? `<details class="more" ${p.dryRun ? 'open' : ''}><summary>변경 내역 ${sm.changes}건${sm.changes > p.changes.length ? ` (앞 ${p.changes.length}건 표시)` : ''}</summary><div class="tbl-wrap"><table class="issued"><thead><tr><th>회원</th><th>일정</th><th>변경</th></tr></thead><tbody>
+      ${p.changes.map(c => `<tr><td>${esc(c.member)} <span class="small mute">${esc(c.chapter)}</span></td><td>${esc(c.event)}</td><td>${esc(ATT_LBL[c.from])} → <b>${esc(ATT_LBL[c.to])}</b></td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    ${p.dryRun && sm.changes + sm.created ? `<div class="acts"><button class="btn pri" data-act="imp-apply">${ic('check')}이대로 반영하기</button></div>` : ''}</section>`;
+}
+function admImport() {
+  const s = S.imp;
+  const src = S.impSrc || 'file';
+  const source = `<div class="card"><div class="seg seg3" role="group" aria-label="가져올 방법">
+      ${[['file', '파일 업로드'], ['url', '구글 시트 주소'], ['text', '붙여넣기']].map(([v, l]) => `<button type="button" data-act="imp-src" data-v="${v}" aria-pressed="${src === v}">${l}</button>`).join('')}</div>
+    ${src === 'file' ? `<form data-form="imp-file" novalidate><label class="f"><span>엑셀(.xlsx) 또는 CSV 파일</span><input type="file" name="file" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required></label><button class="btn pri" type="submit">파일 읽기</button></form>`
+      : src === 'url' ? `<form data-form="imp-url" novalidate><label class="f"><span>구글 시트 주소</span><input name="url" inputmode="url" placeholder="https://docs.google.com/spreadsheets/d/..." required><p class="help">시트 공유 설정이 "링크가 있는 모든 사용자 · 뷰어"여야 합니다. 주소에 시트 번호(gid)가 있으면 그 시트를 읽습니다. 공유가 어려우면 파일 → 다운로드 → .xlsx로 받아 파일 업로드를 사용하십시오.</p></label><button class="btn pri" type="submit">시트 읽기</button></form>`
+      : `<form data-form="imp-text" novalidate><label class="f"><span>엑셀·구글 시트에서 제목 줄을 포함해 복사한 표</span><textarea name="text" style="min-height:160px" required placeholder="지부&#9;이름&#9;1회차 지부모임&#9;2회차 지부모임"></textarea></label><button class="btn pri" type="submit">표 읽기</button></form>`}
+    <p class="small mute" style="margin-top:10px">출석은 1·O·출석, 결석은 0·X·결석, 사유 인정은 사유·공결·△로 적힌 값을 읽습니다. 연락처 열은 읽지 않습니다.</p></div>`;
+  if (!s) return `<p class="lead-text">기존 출석부(엑셀 파일 또는 구글 시트)를 읽어 회원 출결에 한 번에 반영합니다. 반영 전에 미리보기로 바뀔 내용을 확인합니다.</p>${source}`;
+  const col = i => s.rows.slice(0, 3).map(r => r[i]).filter(Boolean).join(', ');
+  const hdrOpt = (sel, none) => (none ? `<option value="-1" ${sel < 0 ? 'selected' : ''}>없음</option>` : '') + s.headers.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h)}</option>`).join('');
+  const maps = s.cols.filter(c => c.col !== s.nameCol && c.col !== s.chapterCol).map(c => `<div class="map-row${c.target === 'skip' ? ' off' : ''}">
+      <div><b>${esc(s.headers[c.col])}</b><div class="small mute">${esc(col(c.col) || '빈 칸')}</div></div>
+      <div><select data-chg="imp-target" data-c="${c.col}" aria-label="${esc(s.headers[c.col])} 연결 일정">${impTargets(c)}</select>
+      ${c.target === 'new' ? `<div class="map-new"><select data-chg="imp-kind" data-c="${c.col}" aria-label="종류">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+        <input type="date" value="${esc(c.on || '')}" data-chg="imp-on" data-c="${c.col}" aria-label="날짜">
+        <label class="small"><input type="checkbox" data-chg="imp-per" data-c="${c.col}" ${c.perChapter ? 'checked' : ''}> 지부별로 만들기</label>
+        <label class="small"><input type="checkbox" data-chg="imp-req" data-c="${c.col}" ${c.required ? 'checked' : ''}> 정규 일정</label></div>` : ''}</div></div>`).join('');
+  return `<div class="spread" style="margin-bottom:12px"><p class="lead-text" style="margin:0">${esc(s.source)} · ${s.rows.length}줄${s.dropped.length ? ` · 제외한 열: ${esc(s.dropped.join(', '))}` : ''}</p><button class="btn sm ghost" data-act="imp-reset">다른 파일 읽기</button></div>
+    ${s.sheets && s.sheets.length > 1 ? `<label class="f"><span>시트</span><select data-chg="imp-sheet">${s.sheets.map(n => `<option ${n === s.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
+    <div class="card"><div class="grid2"><label class="f"><span>이름 열</span><select data-chg="imp-name">${hdrOpt(s.nameCol)}</select></label>
+      <label class="f"><span>지부 열</span><select data-chg="imp-ch">${hdrOpt(s.chapterCol, true)}</select></label></div>
+      <h3 style="margin:6px 0 10px">출석 열과 일정 연결</h3><div class="map-list">${maps}</div>
+      <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" data-chg="imp-blank" ${s.blankAbsent ? 'checked' : ''}> 빈 칸을 결석으로 처리 (선택하지 않으면 빈 칸은 바꾸지 않음)</label>
+      <div class="acts"><button class="btn pri" data-act="imp-preview">미리보기</button></div></div>
+    ${s.preview ? impPreview(s.preview) : ''}`;
+}
+
 function admSess() {
   const a = S.adm, t = now(), total = +a.settings.requiredTotal || 11;
   const perCh = chapters().filter(c => a.canAllChapters || c.id === a.myChapterId)
@@ -1219,6 +1334,16 @@ const ACT = {
     download(`VODA-출결-${fMD(now()).replace('/', '-')}.csv`, csv, 'text/csv;charset=utf-8');
   },
   'copy-board': () => copyText(boardRows().map(r => r.join('\t')).join('\n'), '표를 복사했습니다. 엑셀이나 구글 시트에 붙여넣으십시오.'),
+  'edit-all': b => { const e = S.adm.eById.get(S.edit.sid), q = normName(S.edit.q || ''); for (const m of S.adm.members.filter(m => pApplies(e, m) && (!q || m.name.includes(q)))) { if (editState(e, m) === b.dataset.v) delete S.edit.draft[m.id]; else S.edit.draft[m.id] = b.dataset.v; } render(); },
+  'edit-reset': () => { S.edit.draft = {}; render(); },
+  'imp-src': b => { S.impSrc = b.dataset.v; render(); },
+  'imp-reset': () => { S.imp = null; render(); },
+  'imp-preview': b => busy(b, async () => { S.imp.preview = await api(P + '/manage/att-import', { method: 'POST', body: impBody(true) }); render(); }),
+  'imp-apply': async b => {
+    const p = S.imp.preview;
+    if (!await ask(`출결 ${p.summary.changes}건${p.summary.created ? `과 새 일정 ${p.summary.created}개` : ''}를 반영하시겠습니까? 변경 이력에 기록되며, 반영 후에는 출결표나 출석 직접 수정에서 되돌릴 수 있습니다.`, '반영')) return;
+    await busy(b, async () => { S.imp.preview = await api(P + '/manage/att-import', { method: 'POST', body: impBody(false) }); toast(`출결 ${S.imp.preview.summary.changes}건을 반영했습니다.`); const d = await api(P + '/manage/overview'); S.adm = indexAdm(d); render(); });
+  },
   'go-corr': b => { S.corrSid = b.dataset.s; setTab('correction'); },
   'corr-cancel': b => busy(b, async () => { await api(P + '/att-changes/' + encodeURIComponent(b.dataset.id), { method: 'DELETE' }); toast('정정 신청을 취소했습니다.'); await loadTab('correction'); }),
   'corr-ok': b => busy(b, async () => { await api(P + '/manage/att-changes/' + encodeURIComponent(b.dataset.id), { method: 'POST', body: { approve: true } }); toast('승인했습니다. 출결에 반영되었습니다.'); await loadTab('corrmgmt'); }),
@@ -1314,6 +1439,19 @@ const FORM = {
     await api(P + '/late', { method: 'POST', body: { eventId: fd.get('sid'), reason: fd.get('reason'), eta: fd.get('eta') || '' } });
     S.lateSid = fd.get('sid'); toast('운영진에게 제출했습니다. 확인되면 출석으로 처리됩니다.'); await loadTab('late');
   },
+  attedit: async (f, fd) => {
+    const items = Object.entries(S.edit.draft).map(([memberId, status]) => ({ memberId, status }));
+    if (!items.length) return;
+    const r = await api(P + '/manage/attendance/bulk', { method: 'PUT', body: { eventId: S.edit.sid, items, reason: String(fd.get('reason') || '').trim() } });
+    S.edit.draft = {}; toast(`출결 ${r.changed}건을 저장했습니다.`); await loadTab('attedit');
+  },
+  'imp-file': async (f, fd) => {
+    const file = fd.get('file'); if (!file || !file.name) throw new Error('파일을 선택해 주십시오.');
+    const form = new FormData(); form.append('file', file);
+    impLoad(await api(P + '/manage/att-import/parse', { method: 'POST', form }), file.name); S.impFile = file; render();
+  },
+  'imp-url': async (f, fd) => { const url = String(fd.get('url') || '').trim(); impLoad(await api(P + '/manage/att-import/parse', { method: 'POST', body: { url } }), '구글 시트'); render(); },
+  'imp-text': async (f, fd) => { impLoad(await api(P + '/manage/att-import/parse', { method: 'POST', body: { text: String(fd.get('text') || '') } }), '붙여넣은 표'); render(); },
   corr: async (f, fd) => {
     if (!String(fd.get('reason') || '').trim()) throw new Error('정정 사유를 작성해 주십시오.');
     await api(P + '/att-changes', { method: 'POST', body: { eventId: fd.get('sid'), to: fd.get('to') || 'present', reason: String(fd.get('reason') || '').trim() } });
@@ -1423,6 +1561,21 @@ document.addEventListener('change', e => {
   const el = e.target, k = el.dataset && el.dataset.chg; if (!k) return;
   if (k === 'late-sid') { S.lateSid = el.value; render(); }
   if (k === 'corr-sid') { S.corrSid = el.value; render(); }
+  if (k === 'edit-sid') { S.edit = { sid: el.value, draft: {}, q: S.edit.q }; render(); }
+  if (k === 'edit-st') { if (el.value === el.dataset.cur) delete S.edit.draft[el.dataset.m]; else S.edit.draft[el.dataset.m] = el.value; render(); }
+  if (k && k.startsWith('imp-') && S.imp) {
+    const c = el.dataset.c != null ? S.imp.cols.find(x => x.col === +el.dataset.c) : null;
+    if (k === 'imp-target') { Object.assign(c, el.value === 'new' ? { ...impGuess(S.imp.headers[c.col]), target: 'new' } : { target: el.value }); if (c.target === 'new' && !c.kind) c.kind = 'etc'; }
+    if (k === 'imp-kind') c.kind = el.value;
+    if (k === 'imp-on') c.on = el.value;
+    if (k === 'imp-per') c.perChapter = el.checked;
+    if (k === 'imp-req') c.required = el.checked;
+    if (k === 'imp-name') S.imp.nameCol = +el.value;
+    if (k === 'imp-ch') S.imp.chapterCol = +el.value;
+    if (k === 'imp-blank') S.imp.blankAbsent = el.checked;
+    if (k === 'imp-sheet' && S.impFile) { const form = new FormData(); form.append('file', S.impFile); form.append('sheet', el.value); busy(null, async () => { impLoad(await api(P + '/manage/att-import/parse', { method: 'POST', form }), S.impFile.name); render(); }); return; }
+    S.imp.preview = null; render();
+  }
   if (k === 'scan-file') { scanPhoto(el.files && el.files[0]); el.value = ''; }
   if (k === 'filt-ch') { S.filt.ch = el.value; render(); }
   if (k === 'mfilt-ch') { S.mfilt.ch = el.value; render(); }
@@ -1444,7 +1597,7 @@ document.addEventListener('input', e => {
   clearTimeout(inpTimer);
   inpTimer = setTimeout(() => {
     const pos = el.selectionStart;
-    if (k === 'filt-q') S.filt.q = el.value; else if (k === 'mfilt-q') S.mfilt.q = el.value; else if (k === 'pres-q') S.presQ = el.value;
+    if (k === 'filt-q') S.filt.q = el.value; else if (k === 'mfilt-q') S.mfilt.q = el.value; else if (k === 'pres-q') S.presQ = el.value; else if (k === 'edit-q') S.edit.q = el.value;
     render();
     const again = document.querySelector(`[data-inp="${k}"]`); if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (er) { } }
   }, 250);
