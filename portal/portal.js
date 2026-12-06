@@ -884,7 +884,7 @@ function impGuess(header) {
 }
 function impLoad(r, source) {
   const find = re => r.headers.findIndex(h => re.test(h.replace(/\s+/g, '')));
-  S.imp = { ...r, source, nameCol: Math.max(0, find(/이름|성명/)), chapterCol: find(/지부/), blankAbsent: false, preview: null,
+  S.imp = { ...r, source, nameCol: Math.max(0, find(/이름|성명/)), chapterCol: find(/지부/), schoolCol: find(/학교|대학/), blankAbsent: false, preview: null,
     cols: r.headers.map((h, i) => ({ col: i, ...impGuess(h) })) };
 }
 function impTargets(c) {
@@ -896,13 +896,13 @@ function impTargets(c) {
 }
 function impBody(dryRun) {
   const s = S.imp;
-  const columns = s.cols.filter(c => c.target !== 'skip' && c.col !== s.nameCol && c.col !== s.chapterCol).map(c => {
+  const columns = s.cols.filter(c => c.target !== 'skip' && c.col !== s.nameCol && c.col !== s.chapterCol && c.col !== s.schoolCol).map(c => {
     if (c.target.startsWith('seq:')) return { col: c.col, mode: 'seq', seq: +c.target.slice(4) };
     if (c.target.startsWith('ev:')) return { col: c.col, mode: 'event', eventId: c.target.slice(3) };
     return { col: c.col, mode: 'create', kind: c.kind || 'etc', on: c.on || null, perChapter: !!c.perChapter, required: !!c.required, title: s.headers[c.col] };
   });
   if (!columns.length) throw new Error('반영할 출석 열을 하나 이상 선택해 주십시오.');
-  return { headers: s.headers, rows: s.rows, nameCol: s.nameCol, chapterCol: s.chapterCol >= 0 ? s.chapterCol : null, columns, blankAbsent: s.blankAbsent, dryRun, source: s.source };
+  return { headers: s.headers, rows: s.rows, nameCol: s.nameCol, chapterCol: s.chapterCol >= 0 ? s.chapterCol : null, schoolCol: s.schoolCol >= 0 ? s.schoolCol : null, columns, blankAbsent: s.blankAbsent, dryRun, source: s.source };
 }
 function impPreview(p) {
   const sm = p.summary;
@@ -933,7 +933,7 @@ function admImport() {
   if (!s) return `<p class="lead-text">기존 출석부(엑셀 파일 또는 구글 시트)를 읽어 회원 출결에 한 번에 반영합니다. 반영 전에 미리보기로 바뀔 내용을 확인합니다.</p>${source}`;
   const col = i => s.rows.slice(0, 3).map(r => r[i]).filter(Boolean).join(', ');
   const hdrOpt = (sel, none) => (none ? `<option value="-1" ${sel < 0 ? 'selected' : ''}>없음</option>` : '') + s.headers.map((h, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(h)}</option>`).join('');
-  const maps = s.cols.filter(c => c.col !== s.nameCol && c.col !== s.chapterCol).map(c => `<div class="map-row${c.target === 'skip' ? ' off' : ''}">
+  const maps = s.cols.filter(c => c.col !== s.nameCol && c.col !== s.chapterCol && c.col !== s.schoolCol).map(c => `<div class="map-row${c.target === 'skip' ? ' off' : ''}">
       <div><b>${esc(s.headers[c.col])}</b><div class="small mute">${esc(col(c.col) || '빈 칸')}</div></div>
       <div><select data-chg="imp-target" data-c="${c.col}" aria-label="${esc(s.headers[c.col])} 연결 일정">${impTargets(c)}</select>
       ${c.target === 'new' ? `<div class="map-new"><select data-chg="imp-kind" data-c="${c.col}" aria-label="종류">${Object.entries(KINDS).map(([k, l]) => `<option value="${k}" ${c.kind === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
@@ -942,8 +942,10 @@ function admImport() {
         <label class="small"><input type="checkbox" data-chg="imp-req" data-c="${c.col}" ${c.required ? 'checked' : ''}> 정규 일정</label></div>` : ''}</div></div>`).join('');
   return `<div class="spread" style="margin-bottom:12px"><p class="lead-text" style="margin:0">${esc(s.source)} · ${s.rows.length}줄${s.dropped.length ? ` · 제외한 열: ${esc(s.dropped.join(', '))}` : ''}</p><button class="btn sm ghost" data-act="imp-reset">다른 파일 읽기</button></div>
     ${s.sheets && s.sheets.length > 1 ? `<label class="f"><span>시트</span><select data-chg="imp-sheet">${s.sheets.map(n => `<option ${n === s.sheet ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>` : ''}
-    <div class="card"><div class="grid2"><label class="f"><span>이름 열</span><select data-chg="imp-name">${hdrOpt(s.nameCol)}</select></label>
-      <label class="f"><span>지부 열</span><select data-chg="imp-ch">${hdrOpt(s.chapterCol, true)}</select></label></div>
+    <div class="card"><div class="grid3"><label class="f"><span>이름 열</span><select data-chg="imp-name">${hdrOpt(s.nameCol)}</select></label>
+      <label class="f"><span>지부 열</span><select data-chg="imp-ch">${hdrOpt(s.chapterCol, true)}</select></label>
+      <label class="f"><span>학교 열</span><select data-chg="imp-school">${hdrOpt(s.schoolCol, true)}</select></label></div>
+      <p class="small mute" style="margin:-4px 0 12px">같은 지부에 이름이 같은 회원이 있으면 학교 열로 구분합니다.</p>
       <h3 style="margin:6px 0 10px">출석 열과 일정 연결</h3><div class="map-list">${maps}</div>
       <label class="small" style="display:flex;gap:8px;align-items:center;margin-top:14px"><input type="checkbox" data-chg="imp-blank" ${s.blankAbsent ? 'checked' : ''}> 빈 칸을 결석으로 처리 (선택하지 않으면 빈 칸은 바꾸지 않음)</label>
       <div class="acts"><button class="btn pri" data-act="imp-preview">미리보기</button></div></div>
@@ -1572,6 +1574,7 @@ document.addEventListener('change', e => {
     if (k === 'imp-req') c.required = el.checked;
     if (k === 'imp-name') S.imp.nameCol = +el.value;
     if (k === 'imp-ch') S.imp.chapterCol = +el.value;
+    if (k === 'imp-school') S.imp.schoolCol = +el.value;
     if (k === 'imp-blank') S.imp.blankAbsent = el.checked;
     if (k === 'imp-sheet' && S.impFile) { const form = new FormData(); form.append('file', S.impFile); form.append('sheet', el.value); busy(null, async () => { impLoad(await api(P + '/manage/att-import/parse', { method: 'POST', form }), S.impFile.name); render(); }); return; }
     S.imp.preview = null; render();

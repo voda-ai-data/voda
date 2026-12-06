@@ -170,9 +170,10 @@ def run(browser, base, password, shots):
     # Sheet import: paste a table, map, preview, apply.
     go(page, 'attimport')
     page.locator('[data-act=imp-src][data-v=text]').click()
-    page.locator('form[data-form=imp-text] textarea').fill('지부\t이름\t연락처\t서부 0회차 지부모임\n서부\t가나다\t010-0000-1111\t1\n서부\t없는회원\t\t1\n')
+    page.locator('form[data-form=imp-text] textarea').fill('지부\t이름\t학교\t연락처\t서부 0회차 지부모임\n서부\t가나다\t테스트대\t010-0000-1111\t1\n서부\t없는회원\t\t\t1\n')
     page.locator('form[data-form=imp-text] button[type=submit]').click()
-    expect(page.locator('.map-row')).to_have_count(1)
+    expect(page.locator('.map-row')).to_have_count(1)              # the school column is detected, not mapped to an event
+    expect(page.locator('select[data-chg=imp-school]')).to_have_value('2')
     expect(page.get_by_text('제외한 열: 연락처')).to_be_visible()
     page.locator('[data-act=imp-preview]').click()
     expect(page.get_by_text('미리보기 결과')).to_be_visible()
