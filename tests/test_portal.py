@@ -427,3 +427,27 @@ def test_portal_page_and_robots():
     assert client.get('/portal?s=a&c=b', follow_redirects=False).headers['location'] == '/portal/?s=a&c=b'
     assert client.get('/portal/').status_code == 200
     assert 'Disallow: /portal' in client.get('/robots.txt').text
+
+
+def test_attendance_import_tells_same_name_members_apart_by_school():
+    imported()
+    admin = admin_client()
+    twins = [{'chapter': '남부', 'name': '동명이', 'school': '가상대학교', 'phone': '010-1212-3434', 'staff': ''},
+             {'chapter': '남부', 'name': '동명이', 'school': '나상대학교', 'phone': '010-5656-7878', 'staff': ''}]
+    assert admin.post('/api/portal/members/import', json={'rows': twins}, headers=HEADERS).json()['summary']['created'] == 2
+    past = int(time.time() * 1000) - 3 * 86400000
+    event = _make_event(admin, startsAt=past, endsAt=past + 7200000, requireLocation=False, title='학교 대조 강연', kind='lecture')
+    headers = ['지부', '이름', '학교', '학교 대조 강연']
+    rows = [['남부', '동명이', '가상대', 'O'], ['남부', '동명이', '없는대학교', 'O']]
+    body = {'headers': headers, 'rows': rows, 'nameCol': 1, 'chapterCol': 0,
+            'columns': [{'col': 3, 'mode': 'event', 'eventId': event['id']}]}
+    no_school = admin.post('/api/portal/manage/att-import', json=body, headers=HEADERS).json()
+    assert no_school['summary']['members'] == 0
+    assert no_school['unmatched'][0]['reason'] == '같은 이름이 여러 명(학교 열을 지정하면 구분됩니다)'
+    applied = admin.post('/api/portal/manage/att-import', json={**body, 'schoolCol': 2, 'dryRun': False}, headers=HEADERS).json()
+    assert applied['summary']['members'] == 1 and applied['summary']['changes'] == 1
+    assert applied['unmatched'] == [{'row': 3, 'name': '동명이', 'chapter': '남부', 'reason': '같은 이름이 여러 명(학교로도 구분되지 않음)'}]
+    with db() as conn:
+        got = conn.execute('SELECT m.school FROM attendance a JOIN members m ON m.id=a.member_id WHERE a.event_id=?',
+                           (event['id'],)).fetchall()
+    assert [r['school'] for r in got] == ['가상대학교']

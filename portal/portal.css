@@ -51,6 +51,7 @@ label.f{display:block;margin:0 0 14px}
 label.f>span{display:block;font-size:14px;color:var(--mute);margin-bottom:6px;font-weight:500}
 label.chk{display:flex;gap:10px;align-items:flex-start;margin:0 0 14px;cursor:pointer}
 .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0 12px}
 .help{font-size:13px;color:var(--mute);margin-top:6px}
 
 /* chips & badges */
@@ -235,7 +236,7 @@ table.g td.sum{font-size:15px;font-weight:500;text-align:right;padding:6px 12px}
 #toast div{background:var(--navy);color:#fff;border-radius:12px;padding:12px 16px;font-size:15px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 #toast div.err{background:var(--danger);color:#fff}
 .boot{min-height:60vh;display:grid;place-items:center;color:var(--mute)}
-@media (max-width:600px){.grid2{grid-template-columns:minmax(0,1fr)}.li{grid-template-columns:52px minmax(0,1fr) auto;gap:10px;padding:12px}.hide-sm{display:none}}
+@media (max-width:600px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}.li{grid-template-columns:52px minmax(0,1fr) auto;gap:10px;padding:12px}.hide-sm{display:none}}
 
 /* portal additions */
 .band .roles{display:flex;gap:6px;align-items:center}

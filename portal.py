@@ -1716,6 +1716,7 @@ class ImportBody(BaseModel):
     rows: list[list[str]] = Field(min_length=1, max_length=MAX_SHEET_ROWS)
     nameCol: int = Field(ge=0, lt=MAX_SHEET_COLS)
     chapterCol: int | None = Field(default=None, ge=0, lt=MAX_SHEET_COLS)
+    schoolCol: int | None = Field(default=None, ge=0, lt=MAX_SHEET_COLS)
     columns: list[ImportColumn] = Field(min_length=1, max_length=MAX_SHEET_COLS)
     blankAbsent: bool = False
     dryRun: bool = True
@@ -1724,6 +1725,12 @@ class ImportBody(BaseModel):
 
 def _norm(s: str) -> str:
     return re.sub(r'\s+', '', s or '')
+
+
+def _same_school(stored: str, text: str) -> bool:
+    """Loose school match so '고려대' in a sheet matches '고려대학교' in the roster."""
+    a, b = _norm(stored), _norm(text)
+    return bool(a and b) and (a == b or a.startswith(b) or b.startswith(a))
 
 
 @router.post('/manage/att-import')
@@ -1742,7 +1749,7 @@ def import_attendance(body: ImportBody, actor: Actor = Depends(ready)):
             ch_by_text[_norm(c['name'])] = c['id']
             ch_by_text[c['code'].lower()] = c['id']
             ch_by_text[_norm(c['name']).removesuffix('지부')] = c['id']
-        members = [dict(r) for r in conn.execute('SELECT id, name, chapter_id FROM members')
+        members = [dict(r) for r in conn.execute('SELECT id, name, chapter_id, school FROM members')
                    if actor.sees_all_chapters or r['chapter_id'] == actor.chapter_id]
         by_name = {}
         for m in members:
@@ -1765,8 +1772,18 @@ def import_attendance(body: ImportBody, actor: Actor = Depends(ready)):
             cands = by_name.get(name, [])
             if ch_text:
                 cands = [m for m in cands if m['chapter_id'] == ch_id]
+            school = cell(row, body.schoolCol) if body.schoolCol is not None else ''
+            same_name = len(cands)
+            if same_name > 1 and school:
+                # Same name in the same chapter: tell them apart by school when the sheet has one.
+                cands = [m for m in cands if _same_school(m.get('school') or '', school)]
             if len(cands) != 1:
-                reason = '같은 이름이 여러 명' if len(cands) > 1 else ('명단에 없음' if not by_name.get(name) else '지부가 다름')
+                if same_name > 1 and not school:
+                    reason = '같은 이름이 여러 명(학교 열을 지정하면 구분됩니다)'
+                elif same_name > 1:
+                    reason = '같은 이름이 여러 명(학교로도 구분되지 않음)'
+                else:
+                    reason = '명단에 없음' if not by_name.get(name) else '지부가 다름'
                 unmatched.append({'row': idx + 2, 'name': cell(row, body.nameCol), 'chapter': cell(row, body.chapterCol), 'reason': reason})
                 continue
             matched.append((row, cands[0]))
